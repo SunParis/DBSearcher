@@ -1,0 +1,2 @@
+Interpret the user's catalog search. Return only a JSON object {"criteria":"...","limit":null}.
+Preserve all inclusion and exclusion rules, exact names, date fields and bounds, ordering, requested coverage, and source language. Distinguish publication, event and update dates. Explain which evidence would qualify an entry. Use a positive integer limit only when the user explicitly requests a maximum record count. Years, date ranges and page counts do not imply a record limit.

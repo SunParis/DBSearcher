@@ -1,0 +1,64 @@
+//! The model can only select records and request these catalog operations.
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize)]
+pub struct Decision {
+    pub records: Vec<Record>,
+    pub links: Vec<Link>,
+    pub action: Option<Action>,
+    pub context: String,
+    pub blocked: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct Link {
+    pub id: u32,
+    pub context: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    Click {
+        id: u32,
+    },
+    Search {
+        fields: Vec<Field>,
+        submit: Option<u32>,
+        #[serde(default)]
+        enter: bool,
+    },
+    Login {
+        username: u32,
+        password: u32,
+        submit: u32,
+    },
+    Wait,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Field {
+    id: u32,
+    value: String,
+}
+
+#[derive(Deserialize)]
+pub struct Record {
+    pub title: String,
+    pub content: Vec<u32>,
+    pub categories: Vec<String>,
+    pub timestamps: Vec<Timestamp>,
+    pub evidence: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Timestamp {
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Plan {
+    pub criteria: String,
+    pub limit: Option<usize>,
+}

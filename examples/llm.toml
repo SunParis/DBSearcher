@@ -1,0 +1,5 @@
+[llm]
+url = "https://api.openai.com/v1"
+api-key = "replace-with-your-api-key"
+model-name = "replace-with-your-model"
+effort = "medium"

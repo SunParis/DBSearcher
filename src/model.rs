@@ -1,0 +1,147 @@
+//! OpenAI-compatible Chat Completions transport and retry policy.
+use std::{fs, path::Path, thread, time::Duration};
+
+use anyhow::{Context, Result, bail, ensure};
+use reqwest::{StatusCode, blocking::Client, redirect::Policy};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use url::Url;
+
+use crate::config::validate_http;
+
+const RETRIES: u32 = 10;
+
+#[derive(Deserialize)]
+struct Config {
+    llm: Settings,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct Settings {
+    url: Url,
+    api_key: String,
+    model_name: String,
+    effort: String,
+}
+
+pub struct Model {
+    client: Client,
+    settings: Settings,
+}
+
+impl Model {
+    pub fn open(path: &Path) -> Result<Self> {
+        let raw =
+            fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        // TOML parse errors can quote the original line, including an API key.
+        let Config { mut llm } = toml::from_str(&raw)
+            .map_err(|_| anyhow::anyhow!("invalid model configuration; see examples/llm.toml"))?;
+        validate_http(&llm.url)?;
+        ensure!(
+            [&llm.api_key, &llm.model_name, &llm.effort]
+                .iter()
+                .all(|s| !s.trim().is_empty()),
+            "api-key, model-name and effort must be nonempty"
+        );
+        let path = llm.url.path().trim_end_matches('/');
+        let endpoint = if path.is_empty() {
+            "/v1/chat/completions".to_owned()
+        } else if path.ends_with("/chat/completions") {
+            path.to_owned()
+        } else {
+            format!("{path}/chat/completions")
+        };
+        llm.url.set_path(&endpoint);
+        let client = Client::builder()
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(300))
+            .build()?;
+        Ok(Self {
+            client,
+            settings: llm,
+        })
+    }
+
+    pub fn decide<T: DeserializeOwned>(&self, system: &str, input: &Value) -> Result<T> {
+        let body = json!({
+            "model": self.settings.model_name,
+            "reasoning_effort": self.settings.effort,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": serde_json::to_string(input)?}
+            ]
+        });
+        let bytes = self.request(&body)?;
+        let response: Value =
+            serde_json::from_slice(&bytes).context("invalid API response JSON")?;
+        let choice = &response["choices"][0];
+        let content = choice["message"]["content"]
+            .as_str()
+            .context("missing model response text")?
+            .trim();
+        let json_text = content
+            .strip_prefix("```json")
+            .or_else(|| content.strip_prefix("```"))
+            .and_then(|s| s.strip_suffix("```"))
+            .unwrap_or(content);
+        serde_json::from_str(json_text.trim()).context("model returned an invalid search decision")
+    }
+
+    fn request(&self, body: &Value) -> Result<Vec<u8>> {
+        for retry in 0..=RETRIES {
+            let result = self
+                .client
+                .post(self.settings.url.clone())
+                .bearer_auth(&self.settings.api_key)
+                .json(body)
+                .send();
+            let mut delay = Duration::from_secs(1 << retry.min(4));
+            let problem = match result {
+                Ok(resp) if resp.status().is_success() => match resp.bytes() {
+                    Ok(bytes) => return Ok(bytes.to_vec()),
+                    Err(err) => err.without_url().to_string(),
+                },
+                Ok(resp) => {
+                    let status = resp.status();
+                    if !transient(status) {
+                        bail!(
+                            "model endpoint returned HTTP {status}; check the endpoint, key, model and effort"
+                        );
+                    }
+                    if let Some(seconds) = resp
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.parse::<u64>().ok())
+                    {
+                        delay = Duration::from_secs(seconds);
+                    }
+                    format!("HTTP {status}")
+                }
+                Err(err) if err.is_builder() => return Err(err.without_url().into()),
+                Err(err) => err.without_url().to_string(),
+            };
+            ensure!(
+                retry < RETRIES,
+                "model connection failed after {RETRIES} retries ({problem})"
+            );
+            eprintln!(
+                "Model request failed ({problem}). Retry {}/{RETRIES} in {}s.",
+                retry + 1,
+                delay.as_secs()
+            );
+            thread::sleep(delay);
+        }
+        unreachable!("the final attempt always returns")
+    }
+}
+
+fn transient(status: StatusCode) -> bool {
+    status.is_server_error()
+        || matches!(
+            status,
+            StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
+        )
+}

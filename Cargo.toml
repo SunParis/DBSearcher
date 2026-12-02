@@ -1,0 +1,19 @@
+[package]
+name = "dbsearcher"
+version = "0.1.0"
+edition = "2024"
+description = "Search web catalogs with a language model and archive matching records"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+toml = "0.9"
+url = { version = "2", features = ["serde"] }
+
+[profile.dev]
+debug = 0
