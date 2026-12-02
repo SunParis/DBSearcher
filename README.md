@@ -4,7 +4,16 @@ DBSearcher searches a web catalog from a natural-language request and saves each
 
 ## Run a search
 
-Install Rust with Cargo, Chromium or Chrome, and a matching `chromedriver` executable on your PATH. Development and browser tests used Rust 1.99.1 and Chromium/ChromeDriver 158 on Linux.
+DBSearcher runs from an SSH shell on a headless Linux server. It starts Chromium in headless mode for every search, including sites that use JavaScript. The browser renders pages in memory without a desktop session, X server or Xvfb.
+
+Install Chromium or Chrome and its matching `chromedriver` on the server. On Debian, APT provides matching packages.
+
+```sh
+sudo apt-get update
+sudo apt-get install --no-install-recommends chromium chromium-driver chromium-sandbox
+```
+
+Run searches as a regular user with write access to the temporary and output directories. Rust and Cargo are build dependencies. You can also copy the release executable from a compatible Linux build host. Development and browser tests used Rust 1.99.1 and Chromium/ChromeDriver 158 on Linux.
 
 ```sh
 cargo build --release --locked

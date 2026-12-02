@@ -151,6 +151,9 @@ def main():
         command = [args.binary.resolve(), "--llm-config", args.llm_config or config,
                    "--url", base, "--query", QUERY, "--output", output]
         env = dict(os.environ, DBSEARCHER_USERNAME=USER, DBSEARCHER_PASSWORD=PASSWORD)
+        # Exercise the same headless launch on workstations and servers.
+        for variable in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
+            env.pop(variable, None)
         run = subprocess.run(command, env=env, check=False)
         assert not server.errors, server.errors
         run.check_returncode()
