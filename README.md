@@ -57,11 +57,13 @@ The CLI prints each matched directory and ends with the record and page counts. 
 
 The HTTP client follows same-origin links and submits GET or URL-encoded POST forms. It supports search fields, select controls, checkboxes, radio buttons, hidden form tokens, cookies and same-origin form login. A script-driven catalog can also expose records in embedded JSON or JSON-LD, through a linked JSON feed, or through a JSON URL you supply directly.
 
-If page two exists only after a JavaScript click and the server response provides no alternative navigation or data, the search can miss that page. A detected script-only shell or a blocking interaction identified by the model results in an incomplete search and an error exit. An undisclosed page or endpoint can escape detection. Cross-origin single sign-on, MFA, CAPTCHA, and interactions requiring script execution are outside this version's coverage.
+For a script-driven control such as “Load more”, the model can read its attributes, inspect inline or linked same-origin scripts, and request an observed data endpoint with the catalog session. The next response becomes a new observation. The model can use its continuation cursor or decide that the listing has ended. It can also open a JSON literal inside a script as a page of selectable records. Before archiving the first proposed selection on a page, the runner shows the model the HTML it selected so it can correct missing or unrelated content.
 
-The configured model receives the request, page addresses, the extracted text, structured data, form descriptions and link targets, including content available after login. The HTTP client fills the supplied credentials during the login request. DBSearcher sends the full page outline and sets no request-level output token cap. The provider's context window still applies. Catalog coverage and match decisions depend on what the model recognizes on each page.
+These tools read source and issue GET data requests. Sites that require executing arbitrary JavaScript, a custom POST API, cross-origin single sign-on, MFA or CAPTCHA can exceed their coverage. A recognized obstacle produces an incomplete search and an error exit. A hidden route can escape detection.
 
-Each model request gets an initial attempt and up to **10 additional retries** for transport failures, incomplete response transfers, HTTP 408, 429 or 5xx responses. The delay grows from one to sixteen seconds. A numeric `Retry-After` header takes precedence. Configuration errors and invalid response JSON surface immediately.
+The configured model receives the request, page addresses, the extracted text, structured data, requested script excerpts, form descriptions and link targets, including content available after login. The HTTP client fills the supplied credentials during the login request. DBSearcher sends the full page outline and sets no request-level output token cap. The provider's context window still applies. Catalog coverage and match decisions depend on what the model recognizes on each page.
+
+Each model request gets an initial attempt and up to **10 additional retries** for transport failures, incomplete response transfers, HTTP 408, 429 or 5xx responses. The delay grows from one to sixteen seconds. A numeric `Retry-After` header takes precedence. Configuration errors surface immediately. A malformed model decision receives validation feedback so the model can correct its response.
 
 ## Development
 
@@ -74,5 +76,12 @@ python3 tests/catalog_e2e.py
 ```
 
 The end-to-end test runs local catalog and model fixtures with an executable search path containing no external tools. It exercises ten failed model calls, password login with a hidden form token, a category filter, HTML-to-JSON pagination, script-only obstacles, detail pages and two different date fields. It checks the exact set of saved records and reads their archived files. To exercise the same catalog against a real service, run `python3 tests/catalog_e2e.py --llm-config ./llm.toml`. Use `--binary PATH` if the executable is outside `target/debug`.
+
+The live-model scenario suite gives each run fresh catalog servers and verifies the exact records, dates, and field notes saved. Its cursor fixture generates new endpoint names, parameter names and cursor values. Other cases cover inline records, headings separated from their body, embedded data, a linked script, duplicate links, an empty catalog and an unavailable second page.
+
+```sh
+cargo build --release --locked
+python3 tests/agent_cases.py --llm-config ./llm.toml
+```
 
 The design notes cover traversal, archive identity and module responsibilities. [Architecture](docs/architecture.md)

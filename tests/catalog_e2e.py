@@ -110,7 +110,9 @@ def decide(data):
         return int(re.search(r"#(\d+) " + pattern, outline)[1])
 
     result = {"records": [], "links": [], "action": None, "context": "", "blocked": None}
-    if "Catalog sign-in" in outline:
+    if data.get("script_shell"):
+        result["blocked"] = "No usable catalog representation was available."
+    elif "Catalog sign-in" in outline:
         result["action"] = {"type": "login", "username": ref('input .*"account"'),
                             "password": ref('input .*"password"'), "submit": ref("button")}
     elif "Choose category" in outline:
