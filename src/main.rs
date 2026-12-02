@@ -1,11 +1,11 @@
 //! Command-line entry point for model-guided catalog searches.
 mod agent;
 mod archive;
-mod browser;
+mod catalog;
 mod config;
 mod model;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::Parser;
 
 fn main() -> Result<()> {
@@ -13,9 +13,8 @@ fn main() -> Result<()> {
     args.validate()?;
     let model = model::Model::open(&args.llm_config)?;
     let archive = archive::Archive::open(&args.output)?;
-    let browser = browser::Browser::launch(args.proxy.as_ref())
-        .context("starting Chromium through ChromeDriver")?;
-    let summary = agent::search(&args, &model, &browser, &archive)?;
+    let catalog = catalog::Catalog::new(&args)?;
+    let summary = agent::search(&args, &model, &catalog, &archive)?;
     println!(
         "Records matched: {}. Page states examined: {}.",
         summary.records, summary.pages

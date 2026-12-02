@@ -1,19 +1,10 @@
 # DBSearcher
 
-DBSearcher searches a web catalog from a natural-language request and saves each matching entry in its own directory. A language model interprets the request and the catalog's rendered pages. Chromium follows links, operates search controls and reads the selected record content.
+DBSearcher searches a web catalog from a natural-language request and saves each matching entry in its own directory. A language model interprets the request and the source data. A Rust HTTP client follows links, submits forms and keeps the catalog session.
 
 ## Run a search
 
-DBSearcher runs from an SSH shell on a headless Linux server. It starts Chromium in headless mode for every search, including sites that use JavaScript. The browser renders pages in memory without a desktop session, X server or Xvfb.
-
-Install Chromium or Chrome and its matching `chromedriver` on the server. On Debian, APT provides matching packages.
-
-```sh
-sudo apt-get update
-sudo apt-get install --no-install-recommends chromium chromium-driver chromium-sandbox
-```
-
-Run searches as a regular user with write access to the temporary and output directories. Rust and Cargo are build dependencies. You can also copy the release executable from a compatible Linux build host. Development and browser tests used Rust 1.99.1 and Chromium/ChromeDriver 158 on Linux.
+Build with Rust and Cargo, then run the executable on a compatible Linux server with system CA certificates and write access to the output directory. All catalog parsing runs inside the executable. No browser, driver or desktop installation is required.
 
 ```sh
 cargo build --release --locked
@@ -39,10 +30,10 @@ The model service must support OpenAI-compatible Chat Completions, the configure
 | Input | Meaning |
 | --- | --- |
 | `--llm-config FILE` | Required. Path to the TOML file. |
-| `--url URL` | Required. Canonical HTTP or HTTPS address of the catalog. Start at a listing, a search form or a detail page. |
+| `--url URL` | Required. Canonical HTTP or HTTPS address of the catalog. Start at a listing, a search form, a detail page or a JSON endpoint. |
 | `--query TEXT` | Required. Describe the categories, dates and other conditions in your language. Specify which date matters if the catalog has several. |
 | `--output DIR` | Required. DBSearcher creates this directory and any missing parents. |
-| `--proxy URL` | Optional. Browser proxy such as `http://127.0.0.1:7890`. HTTP, HTTPS and SOCKS5 proxy URLs without credentials are accepted. The model client uses its own network settings. |
+| `--proxy URL` | Optional. Catalog HTTP client proxy such as `http://127.0.0.1:7890`. HTTP, HTTPS and SOCKS5 proxy URLs without credentials are accepted. The model client uses its own network settings. |
 | `--username`, `--password` | Optional pair. Also available as `DBSEARCHER_USERNAME` and `DBSEARCHER_PASSWORD`. Environment variables keep credentials out of the command line. |
 
 Relative dates use the start time and local UTC offset of the search. A request can specify its own time zone. If the user asks for a maximum number of records, the agent can stop once it reaches that count. For ranked results it depends on the ordering exposed by the site.
@@ -56,7 +47,7 @@ books/
     metadata.json
 ```
 
-Open `content.html` for the selected text, headings, links and tables captured from the rendered page. The archive uses static HTML. External images, stylesheets, downloads and scripts are omitted. Each `metadata.json` records the original title, page URL, categories, labeled timestamps, the model's explanation of the match, and a content identifier.
+Open `content.html` for the selected text, headings, links and tables captured from HTML or a structured HTML representation of JSON. The archive uses static HTML. External images, stylesheets, downloads and scripts are omitted. Each `metadata.json` records the original title, page URL, categories, labeled timestamps, the model's explanation of the match, and a content identifier.
 
 Titles retain Unicode. Characters unsuitable for filenames are replaced, and collisions receive a suffix. An identical capture reuses the existing directory. Changed content can produce a second version. Existing results in the output directory remain available across searches. A hidden `.dbsearcher.lock` coordinates simultaneous writers.
 
@@ -64,9 +55,11 @@ The CLI prints each matched directory and ends with the record and page counts. 
 
 ## Site and model behavior
 
-The browser supports conventional links, searchable forms, selects, checkboxes, JavaScript buttons, inline entries, detail pages and pagination in the main document. It keeps a fresh session and cookies for each run. Form login supports same-origin POST forms with a username field, password field and submit control. Sites requiring cross-origin single sign-on, MFA, CAPTCHA, native HTTP authentication, iframe interaction or download-only records are outside this version's coverage.
+The HTTP client follows same-origin links and submits GET or URL-encoded POST forms. It supports search fields, select controls, checkboxes, radio buttons, hidden form tokens, cookies and same-origin form login. A script-driven catalog can also expose records in embedded JSON or JSON-LD, through a linked JSON feed, or through a JSON URL you supply directly.
 
-The configured model receives the request, page addresses, visible text, form descriptions and link targets, including content displayed after login. The login operation supplies credentials directly to the browser. DBSearcher sends the full page outline and sets no request-level output token cap. The provider's context window still applies. Catalog coverage and match decisions depend on what the model recognizes on each page.
+If page two exists only after a JavaScript click and the server response provides no alternative navigation or data, the search can miss that page. A detected script-only shell or a blocking interaction identified by the model results in an incomplete search and an error exit. An undisclosed page or endpoint can escape detection. Cross-origin single sign-on, MFA, CAPTCHA, and interactions requiring script execution are outside this version's coverage.
+
+The configured model receives the request, page addresses, the extracted text, structured data, form descriptions and link targets, including content available after login. The HTTP client fills the supplied credentials during the login request. DBSearcher sends the full page outline and sets no request-level output token cap. The provider's context window still applies. Catalog coverage and match decisions depend on what the model recognizes on each page.
 
 Each model request gets an initial attempt and up to **10 additional retries** for transport failures, incomplete response transfers, HTTP 408, 429 or 5xx responses. The delay grows from one to sixteen seconds. A numeric `Retry-After` header takes precedence. Configuration errors and invalid response JSON surface immediately.
 
@@ -80,6 +73,6 @@ cargo build --locked
 python3 tests/catalog_e2e.py
 ```
 
-The end-to-end test runs local catalog and model fixtures over HTTP with a real browser. It exercises ten failed model calls, password login, a category filter, JavaScript pagination on an unchanged URL, detail pages and two different date fields. It checks the exact set of saved records and reads their archived files. To exercise the same catalog against a real service, run `python3 tests/catalog_e2e.py --llm-config ./llm.toml`. Use `--binary PATH` if the executable is outside `target/debug`.
+The end-to-end test runs local catalog and model fixtures with an executable search path containing no external tools. It exercises ten failed model calls, password login with a hidden form token, a category filter, HTML-to-JSON pagination, script-only obstacles, detail pages and two different date fields. It checks the exact set of saved records and reads their archived files. To exercise the same catalog against a real service, run `python3 tests/catalog_e2e.py --llm-config ./llm.toml`. Use `--binary PATH` if the executable is outside `target/debug`.
 
 The design notes cover traversal, archive identity and module responsibilities. [Architecture](docs/architecture.md)

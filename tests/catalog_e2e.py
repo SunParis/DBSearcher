@@ -1,4 +1,4 @@
-"""Exercise the installed CLI with Chromium, a private catalog, and an optional live model."""
+"""Exercise the installed CLI with a private HTTP catalog and an optional live model."""
 import argparse
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,16 +21,14 @@ REPORTS = {
 }
 LOGIN = """<h1>Catalog sign-in</h1><form method="post" action="/login">
 <label>Account <input name="account"></label>
-<label>Password <input type="password" name="password"></label><button>Sign in</button></form>"""
+<input type="hidden" name="nonce" value="fixture-login-token"><label>Password <input type="password" name="password"></label><button>Sign in</button></form>"""
 FILTER = """<h1>Report catalog</h1><form action="/results">
 <label>Category <select name="category"><option value="">Choose category</option>
 <option value="wet">Wetlands</option><option value="dry">Drylands</option></select></label>
 <button>Search</button></form>"""
 RESULTS = """<h1>Wetlands reports</h1><main>
 <a href="/report/marsh">Marsh Census</a><a href="/report/old">Meadow Census</a>
-<button onclick="showNext()">Next page</button></main>
-<script>function showNext() { document.querySelector('main').innerHTML =
-'<p>Page 2 of 2</p><a href="/report/river">River Census</a>'; }</script>"""
+<a href="/data/page2">Next page (JSON)</a></main>"""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -49,12 +47,22 @@ class Handler(BaseHTTPRequestHandler):
         target = urlsplit(self.path)
         if target.path == "/favicon.ico":
             self.send_body("", 404)
+        elif target.path == "/shell":
+            self.send_body('<div id="app"></div><script src="/app.js"></script>')
+        elif target.path == "/partial":
+            self.send_body("""<h1>Wetlands reports</h1><p>Page 1 of 2</p>
+                <a href="/report/marsh">Marsh Census</a>
+                <button type="button" onclick="showNext()">Next page</button>""",
+                headers={"Set-Cookie": "session=active; HttpOnly"})
         elif "session=active" not in self.headers.get("Cookie", ""):
             self.send_body(LOGIN)
         elif target.path == "/":
             self.send_body(FILTER)
         elif target.path == "/results" and parse_qs(target.query).get("category") == ["wet"]:
             self.send_body(RESULTS)
+        elif target.path == "/data/page2":
+            self.send_body(json.dumps({"category": "Wetlands", "reports": [
+                {"title": "River Census", "url": "/report/river"}]}), content_type="application/json")
         elif target.path.startswith("/report/") and target.path[8:] in REPORTS:
             title, pub, update = REPORTS[target.path[8:]]
             self.send_body(f"""<article><h1>{title}</h1><p>Category: Wetlands</p>
@@ -66,7 +74,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"])).decode()
         if self.path == "/login":
-            if parse_qs(body) == {"account": [USER], "password": [PASSWORD]}:
+            if parse_qs(body) == {"account": [USER], "password": [PASSWORD], "nonce": ["fixture-login-token"]}:
                 self.send_body("", 303, headers={"Location": "/", "Set-Cookie": "session=active; HttpOnly"})
             else:
                 self.send_body("Incorrect credentials", 403)
@@ -76,7 +84,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             payload = json.loads(body)
-            assert USER not in body and PASSWORD not in body
+            assert USER not in body and PASSWORD not in body and "fixture-login-token" not in body
             assert "max_tokens" not in payload and "max_completion_tokens" not in payload
             assert payload["reasoning_effort"] == "medium"
             assert self.headers["Authorization"] == "Bearer fixture-api-key"
@@ -108,11 +116,13 @@ def decide(data):
     elif "Choose category" in outline:
         result["action"] = {"type": "search", "fields": [{"id": ref("select"), "value": "wet"}],
                             "submit": ref("button")}
-    elif "Wetlands reports" in outline:
+    elif "Wetlands reports" in outline or urlsplit(data["url"]).path == "/data/page2":
         result["links"] = [{"id": int(i), "context": "Wetlands report"}
                            for i in re.findall(r'#(\d+) a .*?/report/', outline)]
-        if "Next page" in outline:
-            result["action"] = {"type": "click", "id": ref("button")}
+        if "script_control" in outline:
+            result["blocked"] = "Page two requires a JavaScript-only control."
+        elif "Next page" in outline:
+            result["links"].append({"id": ref("a .*?/data/page2"), "context": "Wetlands reports, page two"})
     else:
         key = urlsplit(data["url"]).path.split("/")[-1]
         title, published, updated = REPORTS[key]
@@ -151,7 +161,8 @@ def main():
         command = [args.binary.resolve(), "--llm-config", args.llm_config or config,
                    "--url", base, "--query", QUERY, "--output", output]
         env = dict(os.environ, DBSEARCHER_USERNAME=USER, DBSEARCHER_PASSWORD=PASSWORD)
-        # Exercise the same headless launch on workstations and servers.
+        # The catalog client runs entirely inside the executable.
+        env["PATH"] = temp
         for variable in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
             env.pop(variable, None)
         run = subprocess.run(command, env=env, check=False)
@@ -170,6 +181,16 @@ def main():
             assert f"Full field observations for {title}." in html
             assert "Other services" not in html
         print("Verified both complete records and both timestamp types.")
+        if not args.llm_config:
+            for path, expected in [("/shell", set()), ("/partial", {"Marsh Census"})]:
+                branch_output = Path(temp) / path[1:]
+                branch = [args.binary.resolve(), "--llm-config", config, "--url", base + path,
+                          "--query", QUERY, "--output", branch_output]
+                run = subprocess.run(branch, env=env, capture_output=True, text=True)
+                assert run.returncode != 0 and "search incomplete" in run.stderr, run.stderr
+                assert {p.name for p in branch_output.iterdir() if p.is_dir()} == expected
+            assert not server.errors, server.errors
+            print("Verified incomplete searches for a script shell and inaccessible pagination.")
 
 
 if __name__ == "__main__":

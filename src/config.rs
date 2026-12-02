@@ -20,7 +20,7 @@ pub struct Args {
     /// Parent directory for archived records.
     #[arg(long)]
     pub output: PathBuf,
-    /// HTTP, HTTPS, or SOCKS5 proxy used by Chromium.
+    /// HTTP, HTTPS, or SOCKS5 proxy for catalog requests.
     #[arg(long)]
     pub proxy: Option<Url>,
     /// Catalog login name, paired with DBSEARCHER_PASSWORD.

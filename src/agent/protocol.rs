@@ -19,27 +19,21 @@ pub struct Link {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
-    Click {
-        id: u32,
-    },
     Search {
         fields: Vec<Field>,
         submit: Option<u32>,
-        #[serde(default)]
-        enter: bool,
     },
     Login {
         username: u32,
         password: u32,
         submit: u32,
     },
-    Wait,
 }
 
 #[derive(Deserialize, Serialize)]
 pub struct Field {
-    id: u32,
-    value: String,
+    pub id: u32,
+    pub value: String,
 }
 
 #[derive(Deserialize)]
