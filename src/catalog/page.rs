@@ -19,6 +19,7 @@ pub struct Page {
     pub links: BTreeMap<u32, Url>,
     pub sources: BTreeMap<u32, Source>,
     pub script_shell: bool,
+    pub external_scripts: usize,
     pub document: Html,
     controls: BTreeMap<u32, NodeId>,
     ranges: BTreeMap<u32, Range<usize>>,
@@ -65,6 +66,7 @@ impl Page {
             links: BTreeMap::new(),
             sources: BTreeMap::new(),
             script_shell: false,
+            external_scripts: 0,
             controls: BTreeMap::new(),
             ranges: BTreeMap::new(),
             archive: String::new(),
@@ -87,19 +89,33 @@ impl Page {
                     } else if let Some(src) = element.attr("src") {
                         if let Ok(url) = page.base.join(src)
                             && validate_http(&url).is_ok()
-                            && url.origin() == page.url.origin()
                         {
-                            page.add_source(Source {
-                                label: "linked script".into(),
-                                url: Some(url),
-                                text: String::new(),
-                            });
+                            if url.origin() == page.url.origin() {
+                                page.add_source(Source::linked("linked script", url));
+                            } else {
+                                page.external_scripts += 1;
+                            }
                         }
                     } else {
                         let code = element.text().collect::<String>();
                         if !code.trim().is_empty() {
                             page.add_source(Source::inline("inline script".into(), code));
                         }
+                    }
+                }
+                "link"
+                    if element.attr("type").is_some_and(|mime| {
+                        mime.eq_ignore_ascii_case("application/opensearchdescription+xml")
+                    }) && element.attr("rel").is_some_and(|rel| {
+                        rel.split_ascii_whitespace()
+                            .any(|token| token.eq_ignore_ascii_case("search"))
+                    }) =>
+                {
+                    if let Some(url) = element.attr("href").and_then(|v| page.base.join(v).ok())
+                        && validate_http(&url).is_ok()
+                        && url.origin() == page.url.origin()
+                    {
+                        page.add_source(Source::linked("OpenSearch description", url));
                     }
                 }
                 "link"

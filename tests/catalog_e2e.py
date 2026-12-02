@@ -52,6 +52,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_body(f'<div id="app"></div><script src="/app.js?access={PRIVATE_QUERY}"></script>')
         elif target.path == "/app.js":
             self.send_body("Unavailable", 503, content_type="text/plain")
+        elif target.path == "/directory":
+            self.send_body('<head><link rel="search" type="application/opensearchdescription+xml" '
+                           'href="/search.xml"></head><body><nav>Sign in</nav><main></main>'
+                           '<script src="https://assets.example.test/app.js"></script></body>')
+        elif target.path == "/search.xml":
+            self.send_body('<OpenSearchDescription><Url type="application/json" '
+                           f'template="http://127.0.0.1:{self.server.server_port}/lookup?terms={{searchTerms}}"/>'
+                           '</OpenSearchDescription>',
+                           content_type="application/opensearchdescription+xml")
+        elif target.path == "/lookup" and parse_qs(target.query) == {"terms": ["Wetlands & rivers"]}:
+            self.send_body(json.dumps({"title": "Marsh Census", "url": "/report/marsh"}),
+                           content_type="application/json", headers={"Set-Cookie": "session=active"})
         elif target.path == "/partial":
             self.send_body("""<h1>Wetlands reports</h1><p>Page 1 of 2</p>
                 <a href="/report/marsh">Marsh Census</a>
@@ -96,8 +108,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_body("", 503, headers={"Retry-After": "0"})
                 return
             data = json.loads(payload["messages"][1]["content"])
-            reply = decide(data)
-            self.send_body(json.dumps({"choices": [{"message": {"content": json.dumps(reply)}}]}),
+            reply = json.dumps(decide(data))
+            if urlsplit(data.get("url", "")).path == "/directory":
+                assert len(payload["messages"]) == 2, "narration triggered an unnecessary correction"
+                reply = "I’ll inspect the catalog’s search controls." + reply
+            elif urlsplit(data.get("url", "")).path == "/partial":
+                reply = "I’ll check the matches." + reply if len(payload["messages"]) > 2 else '{"records":'
+            self.send_body(json.dumps({"choices": [{"message": {"content": reply}}]}),
                            content_type="application/json")
         except Exception as error:
             self.server.errors.append(repr(error))
@@ -113,7 +130,18 @@ def decide(data):
         return int(re.search(r"#(\d+) " + pattern, outline)[1])
 
     result = {"records": [], "links": [], "action": None, "blocked": None}
-    if data.get("script_shell"):
+    path = urlsplit(data["url"]).path
+    if path == "/directory":
+        assert data["external_script_count"] == 1
+        if data["tool_history"]:
+            assert '/lookup?terms={searchTerms}' in data["tool_history"][-1]["result"]["text"]
+            result["action"] = {"type": "get_data", "endpoint": "/lookup", "query": {"terms": "Wetlands & rivers"}}
+        else:
+            source = next(k for k, v in data["sources"].items() if v["label"] == "OpenSearch description")
+            result["action"] = {"type": "read_source", "source": int(source)}
+    elif path == "/lookup":
+        result["links"] = [{"id": ref("a .*?/report/marsh"), "context": "Wetlands report"}]
+    elif data.get("script_shell"):
         if data["tool_history"]:
             reason = data["tool_history"][-1]["result"]["error"]
             assert "/app.js" in reason and "503" in reason and PRIVATE_QUERY not in reason
@@ -199,6 +227,14 @@ def main():
             assert "Other services" not in html
         print("Verified both complete records and both timestamp types.")
         if not args.llm_config:
+            discovery_output = Path(temp) / "discovery"
+            discovery = [args.binary.resolve(), "--llm-config", config, "--url", base + "/directory",
+                         "--query", QUERY, "--output", discovery_output]
+            found = subprocess.run(discovery, env=env, capture_output=True, text=True)
+            assert found.returncode == 0 and "Records matched: 1" in found.stdout, found.stderr
+            assert (discovery_output / "Marsh Census" / "content.html").is_file()
+            assert "requesting correction" not in found.stderr
+            print("Verified narrated decisions and an OpenSearch query from an application shell.")
             for path, expected in [("/shell", set()), ("/partial", {"Marsh Census"})]:
                 branch_output = Path(temp) / path[1:]
                 branch = [args.binary.resolve(), "--llm-config", config, "--url", base + path,
@@ -211,6 +247,8 @@ def main():
                     assert "page{id=1 " in line and "/shell" in line and "decision{turn=1}" in line
                     assert 'tool{name="read_source"}' in line and "/app.js" in line and "503" in line
                     assert PRIVATE_QUERY not in run.stderr
+                else:
+                    assert "requesting correction" in run.stderr
                 assert {p.name for p in branch_output.iterdir() if p.is_dir()} == expected
             assert not server.errors, server.errors
             print("Verified incomplete searches for a script shell and inaccessible pagination.")

@@ -63,6 +63,16 @@ def cases():
         Case("script-shell", {"/": '<div id="root"></div><script src="/listing.js"></script>',
              "/listing.js": ('text/javascript', 'const entries = ' + json.dumps([old, third]) +
                              '; render(entries);')}, (three,), once=("/listing.js",)),
+        Case("opensearch", {
+            "/": '<head><link rel="search" type="application/opensearchdescription+xml" href="/search.xml"></head>'
+                 '<body><nav>Sign in</nav><div id="results"></div><script src="/app.js"></script></body>',
+            "/app.js": ("application/javascript", "startApp();"),
+            "/search.xml": ("application/opensearchdescription+xml",
+                            '<OpenSearchDescription><Description>Search by category name</Description>'
+                            '<Url type="application/json" template="/records?category={searchTerms}"/>'
+                            '</OpenSearchDescription>'),
+            "/records?category=Wetlands": {"reports": [first, old]},
+        }, (one,), once=("/search.xml", "/records?category=Wetlands")),
         Case("cursor", {"/": article(first) + f'<button data-after="{cursors[0]}" onclick="loadMore(this)">Load more reports</button>'
                         '<script src="/reader.js"></script>',
              "/reader.js": ("application/javascript", script),

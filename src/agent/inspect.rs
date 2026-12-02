@@ -76,6 +76,7 @@ pub fn inspect(
     let mut result = Inspection::default();
     input["sources"] = serde_json::to_value(&page.sources)?;
     input["script_shell"] = json!(page.script_shell);
+    input["external_script_count"] = json!(page.external_scripts);
     input["feed_url"] = json!(feed);
     input["available_link_ids"] = json!(page.links.keys().collect::<Vec<_>>());
     let mut invalid_replies = 0;

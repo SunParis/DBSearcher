@@ -57,7 +57,7 @@ impl Catalog {
         })
     }
 
-    fn script(&self, url: &Url) -> Result<String> {
+    fn source_text(&self, url: &Url) -> Result<String> {
         let response = self.send(Method::GET, url.clone(), &[])?;
         let mime = response
             .headers()
@@ -66,7 +66,7 @@ impl Catalog {
             .unwrap_or("");
         ensure!(
             !mime.starts_with("text/html"),
-            "script request returned an HTML page"
+            "source request returned an HTML page"
         );
         Ok(response.text().map_err(reqwest::Error::without_url)?)
     }

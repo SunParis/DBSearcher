@@ -84,17 +84,18 @@ impl Model {
             json!({"role":"user", "content":input.to_string()}),
         ];
         let raw = self.completion(&messages)?;
-        match serde_json::from_str(&raw) {
+        match parse_reply(&raw) {
             Ok(result) => Ok(result),
             Err(error) => {
                 warn!(
+                    kind = ?error.classify(),
                     line = error.line(),
                     column = error.column(),
                     "Model reply failed JSON validation; requesting correction"
                 );
                 messages.push(json!({"role":"assistant","content":raw}));
                 messages.push(json!({"role":"user","content":format!("JSON validation failed: {error}. Return only the complete JSON object specified by the system instructions.")}));
-                serde_json::from_str(&self.completion(&messages)?)
+                parse_reply(&self.completion(&messages)?)
                     .context("invalid JSON after model feedback")
             }
         }
@@ -110,14 +111,8 @@ impl Model {
         let choice = &response["choices"][0];
         let content = choice["message"]["content"]
             .as_str()
-            .context("missing model response text")?
-            .trim();
-        let json_text = content
-            .strip_prefix("```json")
-            .or_else(|| content.strip_prefix("```"))
-            .and_then(|s| s.strip_suffix("```"))
-            .unwrap_or(content);
-        Ok(json_text.trim().to_owned())
+            .context("missing model response text")?;
+        Ok(content.to_owned())
     }
 
     fn request(&self, body: &Value) -> Result<Vec<u8>> {
@@ -177,10 +172,57 @@ impl Model {
     }
 }
 
+/// Some providers prepend a sentence to the requested decision. Parse the entire
+/// suffix so a truncated decision or two competing decisions still get feedback.
+fn parse_reply<T: DeserializeOwned>(raw: &str) -> serde_json::Result<T> {
+    let text = raw.trim();
+    let start = text.find(['{', '}', '[', ']']).unwrap_or(0);
+    let (prefix, suffix) = text.split_at(start);
+    let prefix = prefix.trim_end();
+    let json = if prefix.ends_with("```json") || prefix.ends_with("```") {
+        suffix.strip_suffix("```").unwrap_or(suffix)
+    } else {
+        suffix
+    };
+    let decision = serde_json::from_str(json)?;
+    if !prefix.is_empty() {
+        debug!(prefix_bytes = start, "Parsed JSON after model preamble");
+    }
+    Ok(decision)
+}
+
 fn transient(status: StatusCode) -> bool {
     status.is_server_error()
         || matches!(
             status,
             StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_narration_before_one_complete_decision() {
+        let decision = json!({"action":{"type":"read_source"}, "context":"a } inside a string"});
+        for raw in [
+            decision.to_string(),
+            format!("I’ll inspect the listing.{decision}"),
+            format!("Here is the decision.\n```json\n{decision}\n```"),
+        ] {
+            assert_eq!(parse_reply::<Value>(&raw).unwrap(), decision);
+        }
+    }
+
+    #[test]
+    fn incomplete_or_competing_decisions_require_correction() {
+        for raw in [
+            "Checking. {\"action\":{",
+            "Either {} or {}",
+            "Done. {} More text.",
+        ] {
+            assert!(parse_reply::<Value>(raw).is_err(), "{raw}");
+        }
+    }
 }

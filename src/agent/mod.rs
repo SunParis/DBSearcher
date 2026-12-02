@@ -75,6 +75,7 @@ pub fn search(args: &Args, model: &Model, catalog: &Catalog, archive: &Archive) 
                 pending = pending.len(),
                 links = page.links.len(),
                 sources = page.sources.len(),
+                external_scripts = page.external_scripts,
                 script_shell = page.script_shell,
                 "Inspecting page"
             );

@@ -21,6 +21,7 @@ The four flags above are required. The starting URL can be a listing, form, deta
 - For form login, set `DBSEARCHER_USERNAME` and `DBSEARCHER_PASSWORD` or pass `--username` and `--password` together.
 - The model service must support OpenAI-compatible Chat Completions, `reasoning_effort` and JSON text replies. A bare host uses `/v1/chat/completions`. A base path gains `/chat/completions`. A full endpoint is also accepted.
 - A model request gets an initial attempt and up to **10 retries** for connection or transfer failures, HTTP 408, 429 or 5xx. Backoff grows from one to sixteen seconds unless the service supplies a numeric `Retry-After`. The client sets no output token limit.
+- The agent accepts a short explanation before a single JSON decision. An incomplete or ambiguous decision triggers a correction request.
 
 ## Diagnostics
 
@@ -53,6 +54,8 @@ A completed search prints the match and page counts and exits successfully, incl
 
 The agent follows same-origin links, submits GET and URL-encoded POST forms and keeps cookies for the run. For a “Load more” control, the model can read its attributes and scripts, open embedded JSON or call a source-declared GET endpoint with the site's cursor. Sites requiring JavaScript execution, custom POST APIs, cross-origin login, MFA or CAPTCHA may yield incomplete results.
 
+Some catalogs advertise a search interface through an OpenSearch description. The agent can read a same-origin description and use its GET query template to request HTML or JSON results. A template that returns only an application shell still needs a separate source for the actual records.
+
 The model sees page outlines, requested script excerpts and selected content, including records visible after login. The HTTP client supplies login credentials directly to the form.
 
 ## Development
@@ -65,7 +68,7 @@ cargo build --locked
 python3 tests/catalog_e2e.py
 ```
 
-The end-to-end fixture exercises login, retries, pagination and archive contents locally. To use a real model, add `--llm-config ./llm.toml`. The eight live-model scenarios use the release executable by default.
+The end-to-end fixture exercises login, retries, pagination and archive contents locally. To use a real model, add `--llm-config ./llm.toml`. The live-model scenarios use the release executable by default.
 
 ```sh
 cargo build --release --locked

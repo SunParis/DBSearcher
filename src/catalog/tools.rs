@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
-use url::Url;
+use url::{Position, Url};
 
 use super::{Catalog, Page, structured};
 use crate::{agent::Action, config::validate_http};
@@ -19,6 +19,14 @@ pub struct Source {
 }
 
 impl Source {
+    pub fn linked(label: &str, url: Url) -> Self {
+        Self {
+            label: label.to_owned(),
+            text: String::new(),
+            url: Some(url),
+        }
+    }
+
     pub fn inline(label: String, text: String) -> Self {
         Self {
             label,
@@ -53,7 +61,7 @@ impl PageTools {
         };
         Ok(match self.cache.entry(source) {
             Entry::Occupied(slot) => slot.into_mut(),
-            Entry::Vacant(slot) => slot.insert(catalog.script(url)?),
+            Entry::Vacant(slot) => slot.insert(catalog.source_text(url)?),
         })
     }
 
@@ -144,7 +152,11 @@ impl PageTools {
             .history
             .iter()
             .filter_map(|entry| entry.pointer("/result/text")?.as_str())
-            .any(|text| declares(text, endpoint))
+            .any(|text| {
+                declares(text, endpoint)
+                    || declares(text, url.as_str())
+                    || declares(text, &url[Position::BeforePath..])
+            })
             || previous_feed == Some(&feed)
             || page.links.values().any(|link| link == &feed);
         ensure!(
