@@ -65,7 +65,7 @@ impl Model {
     }
 
     pub fn decide<T: DeserializeOwned>(&self, system: &str, input: &Value) -> Result<T> {
-        let body = json!({
+        let mut body = json!({
             "model": self.settings.model_name,
             "reasoning_effort": self.settings.effort,
             "messages": [
@@ -73,7 +73,23 @@ impl Model {
                 {"role": "user", "content": serde_json::to_string(input)?}
             ]
         });
-        let bytes = self.request(&body)?;
+        let raw = self.completion(&body)?;
+        match serde_json::from_str(&raw) {
+            Ok(result) => Ok(result),
+            Err(error) => {
+                let messages = body["messages"]
+                    .as_array_mut()
+                    .context("missing messages")?;
+                messages.push(json!({"role":"assistant","content":raw}));
+                messages.push(json!({"role":"user","content":format!("JSON validation failed: {error}. Return only the complete JSON object specified by the system instructions.")}));
+                serde_json::from_str(&self.completion(&body)?)
+                    .context("invalid JSON after model feedback")
+            }
+        }
+    }
+
+    fn completion(&self, body: &Value) -> Result<String> {
+        let bytes = self.request(body)?;
         let response: Value =
             serde_json::from_slice(&bytes).context("invalid API response JSON")?;
         let choice = &response["choices"][0];
@@ -86,7 +102,7 @@ impl Model {
             .or_else(|| content.strip_prefix("```"))
             .and_then(|s| s.strip_suffix("```"))
             .unwrap_or(content);
-        serde_json::from_str(json_text.trim()).context("model returned an invalid search decision")
+        Ok(json_text.trim().to_owned())
     }
 
     fn request(&self, body: &Value) -> Result<Vec<u8>> {

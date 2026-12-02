@@ -2,6 +2,8 @@
 mod forms;
 mod page;
 mod structured;
+mod tools;
+pub use tools::PageTools;
 
 use std::time::Duration;
 
@@ -46,6 +48,25 @@ impl Catalog {
             client: client.build()?,
             origin,
         })
+    }
+
+    fn script(&self, url: &Url) -> Result<String> {
+        validate_http(url)?;
+        ensure!(
+            url.origin() == self.origin,
+            "script belongs to another origin"
+        );
+        let response = self.client.get(url.clone()).send()?.error_for_status()?;
+        let mime = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        ensure!(
+            !mime.starts_with("text/html"),
+            "script request returned an HTML page"
+        );
+        Ok(response.text()?)
     }
 
     pub fn visit(&self, url: &Url) -> Result<Page> {

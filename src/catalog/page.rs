@@ -8,7 +8,7 @@ use scraper::{ElementRef, Html, HtmlTreeSink, Node};
 use serde_json::{Map, Value};
 use url::Url;
 
-use super::structured;
+use super::{structured, tools::Source};
 use crate::config::validate_http;
 
 pub struct Page {
@@ -17,6 +17,8 @@ pub struct Page {
     pub title: String,
     pub outline: String,
     pub links: BTreeMap<u32, Url>,
+    pub sources: BTreeMap<u32, Source>,
+    pub script_shell: bool,
     pub document: Html,
     elements: BTreeMap<u32, NodeId>,
     ranges: BTreeMap<u32, Range<usize>>,
@@ -61,6 +63,8 @@ impl Page {
             document: Html::new_document(),
             outline: String::new(),
             links: BTreeMap::new(),
+            sources: BTreeMap::new(),
+            script_shell: false,
             elements: BTreeMap::new(),
             ranges: BTreeMap::new(),
             archive: String::new(),
@@ -80,6 +84,22 @@ impl Page {
                         serde_json::from_str::<Value>(&element.text().collect::<String>())
                     {
                         structured_data.push(data);
+                    } else if let Some(src) = element.attr("src") {
+                        if let Ok(url) = page.base.join(src)
+                            && validate_http(&url).is_ok()
+                            && url.origin() == page.url.origin()
+                        {
+                            page.add_source(Source {
+                                label: "linked script".into(),
+                                url: Some(url),
+                                text: String::new(),
+                            });
+                        }
+                    } else {
+                        let code = element.text().collect::<String>();
+                        if !code.trim().is_empty() {
+                            page.add_source(Source::inline("inline script".into(), code));
+                        }
                     }
                 }
                 "link"
@@ -111,11 +131,14 @@ impl Page {
             page.capture(fragment.root_element(), 0)?;
             page.elements.retain(|&id, _| id <= last);
         }
-        ensure!(
-            !scripts || page.has_content || !page.links.is_empty(),
-            "catalog search incomplete: the page contains scripts but no accessible content or navigation"
-        );
+        page.script_shell = scripts && !page.has_content && page.links.is_empty();
         Ok(page)
+    }
+
+    fn add_source(&mut self, source: Source) -> u32 {
+        let id = self.sources.len() as u32 + 1;
+        self.sources.insert(id, source);
+        id
     }
 
     pub fn element(&self, id: u32) -> Result<ElementRef<'_>> {
@@ -202,6 +225,22 @@ impl Page {
             || (tag == "button" && element.attr("type") == Some("button"))
         {
             notes.insert("script_control".into(), Value::Bool(true));
+        }
+        let attributes: Vec<_> = element
+            .value()
+            .attrs()
+            .filter(|(name, _)| name.starts_with("data-") || name.starts_with("on"))
+            .map(|(name, value)| format!("{name}={}", serde_json::Value::from(value)))
+            .collect();
+        if !attributes.is_empty() {
+            let source = self.add_source(Source::inline(
+                format!("attributes of #{id} {tag}"),
+                attributes.join("\n"),
+            ));
+            notes.insert("source".into(), Value::from(source));
+        }
+        if let Some(dom_id) = element.attr("id") {
+            notes.insert("id".into(), Value::from(dom_id));
         }
         let safe_tag = match tag {
             "article" | "section" | "main" | "header" | "footer" | "nav" | "aside" | "h1"

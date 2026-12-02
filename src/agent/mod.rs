@@ -1,4 +1,5 @@
 //! Traverse catalog branches while preserving listing evidence for detail pages.
+mod inspect;
 mod protocol;
 
 use std::collections::{HashSet, VecDeque};
@@ -9,8 +10,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::{archive::Archive, catalog::Catalog, config::Args, model::Model};
+use protocol::Plan;
 pub use protocol::{Action, Record};
-use protocol::{Decision, Plan};
 
 pub struct Summary {
     pub records: usize,
@@ -39,6 +40,7 @@ pub fn search(args: &Args, model: &Model, catalog: &Catalog, archive: &Archive) 
     while let Some((url, mut context)) = pending.pop_front() {
         let mut page = catalog.visit(&url)?;
         let mut previous_action = None;
+        let mut feed = None;
         let mut repeated = 0;
         loop {
             let state = (page.url.clone(), Sha256::digest(page.outline.as_bytes()));
@@ -75,16 +77,9 @@ pub fn search(args: &Args, model: &Model, catalog: &Catalog, archive: &Archive) 
                 "outline":page.outline, "context":context, "already_scheduled_link_ids":known,
                 "credentials_available":args.username.is_some(), "matched_count":records.len(),
                 "pending_page_count":pending.len(), "previous_action":previous_action, "repeated_state":!fresh});
-            let decision: Decision = model
-                .decide(include_str!("inspect.txt"), &input)
+            let decision = inspect::inspect(model, catalog, args, &page, input, feed.as_ref())
                 .with_context(|| format!("interpreting page state {pages}"))?;
             for record in &decision.records {
-                ensure!(
-                    !record.title.trim().is_empty()
-                        && !record.content.is_empty()
-                        && !record.evidence.trim().is_empty(),
-                    "model returned a record without a title, content or match evidence"
-                );
                 let html = page.extract(&record.content)?;
                 let path = archive.save(&page.url, record, &html)?;
                 if records.insert(path.clone()) {
@@ -110,9 +105,12 @@ pub fn search(args: &Args, model: &Model, catalog: &Catalog, archive: &Archive) 
                 blocked.push(format!("page state {pages}: {reason}"));
                 break;
             }
-            let Some(action) = decision.action else { break };
-            page = catalog.act(&action, &page, args)?;
-            context = decision.context;
+            let Some((action, next, navigation_context, next_feed)) = decision.next else {
+                break;
+            };
+            page = next;
+            feed = next_feed;
+            context = navigation_context;
             previous_action = Some(action);
         }
     }

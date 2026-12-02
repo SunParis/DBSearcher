@@ -1,4 +1,6 @@
 //! The model can only select records and request these catalog operations.
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -19,6 +21,21 @@ pub struct Link {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    OpenJson {
+        source: u32,
+        after: String,
+    },
+    ReadSource {
+        source: u32,
+        find: Option<String>,
+        #[serde(default)]
+        offset: usize,
+    },
+    GetData {
+        endpoint: String,
+        #[serde(default)]
+        query: BTreeMap<String, String>,
+    },
     Search {
         fields: Vec<Field>,
         submit: Option<u32>,
