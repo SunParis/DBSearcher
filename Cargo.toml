@@ -3,6 +3,7 @@ name = "dbsearcher"
 version = "0.1.0"
 edition = "2024"
 description = "Search web catalogs with a language model and archive matching records"
+license = "MIT"
 
 [dependencies]
 anyhow = "1"
