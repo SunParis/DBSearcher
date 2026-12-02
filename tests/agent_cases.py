@@ -145,9 +145,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("target/release/dbsearcher"))
     parser.add_argument("--llm-config", type=Path, required=True)
-    parser.add_argument("--case", action="append", choices=[c.name for c in cases()])
+    scenarios = cases()
+    parser.add_argument("--case", action="append", choices=[c.name for c in scenarios])
     args = parser.parse_args()
-    selected = [c for c in cases() if not args.case or c.name in args.case]
+    selected = [c for c in scenarios if not args.case or c.name in args.case]
     failures = []
     with ThreadPoolExecutor(max_workers=3) as pool:
         jobs = [pool.submit(run, c, args.binary.resolve(), args.llm_config) for c in selected]

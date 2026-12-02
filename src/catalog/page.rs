@@ -20,7 +20,7 @@ pub struct Page {
     pub sources: BTreeMap<u32, Source>,
     pub script_shell: bool,
     pub document: Html,
-    elements: BTreeMap<u32, NodeId>,
+    controls: BTreeMap<u32, NodeId>,
     ranges: BTreeMap<u32, Range<usize>>,
     archive: String,
     serial: u32,
@@ -65,7 +65,7 @@ impl Page {
             links: BTreeMap::new(),
             sources: BTreeMap::new(),
             script_shell: false,
-            elements: BTreeMap::new(),
+            controls: BTreeMap::new(),
             ranges: BTreeMap::new(),
             archive: String::new(),
             serial: 0,
@@ -123,13 +123,10 @@ impl Page {
             page.capture(body, 0)?;
         }
         page.document = document;
-        // Data references are available for extraction and links, never as form controls.
         for data in structured_data {
             let fragment = Html::parse_fragment(&structured::html(&data));
-            let last = page.serial;
             page.outline.push_str("Embedded JSON data\n");
             page.capture(fragment.root_element(), 0)?;
-            page.elements.retain(|&id, _| id <= last);
         }
         page.script_shell = scripts && !page.has_content && page.links.is_empty();
         Ok(page)
@@ -142,7 +139,7 @@ impl Page {
     }
 
     pub fn element(&self, id: u32) -> Result<ElementRef<'_>> {
-        self.elements
+        self.controls
             .get(&id)
             .and_then(|&id| self.document.tree.get(id))
             .and_then(ElementRef::wrap)
@@ -189,7 +186,9 @@ impl Page {
         self.serial += 1;
         let id = self.serial;
         self.has_content |= matches!(tag, "input" | "select" | "textarea");
-        self.elements.insert(id, element.id());
+        if matches!(tag, "input" | "select" | "textarea" | "button") {
+            self.controls.insert(id, element.id());
+        }
         let start = self.archive.len();
         let mut notes = Map::new();
         for name in [

@@ -1,5 +1,6 @@
 //! Let the model inspect a single observation and act on each tool result.
-use anyhow::Result;
+use anyhow::{Result, ensure};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
 
@@ -10,11 +11,52 @@ use crate::{
     model::Model,
 };
 
+#[derive(Default)]
 pub struct Inspection {
-    pub records: Vec<Record>,
+    pub records: Vec<(Record, String)>,
     pub links: Vec<Link>,
     pub blocked: Option<String>,
     pub next: Option<(Action, Page, String, Option<Url>)>,
+}
+
+/// Validate page references before accepting any part of a proposal.
+fn selection(reply: &Value, page: &Page) -> Result<(Decision, Vec<String>)> {
+    let decision = match Decision::deserialize(reply) {
+        Ok(decision) => decision,
+        Err(error) => {
+            // Some models return just the tool call when reading source in place.
+            let call = reply.get("action").unwrap_or(reply);
+            let Ok(action @ Action::ReadSource { .. }) = Action::deserialize(call) else {
+                return Err(error.into());
+            };
+            ensure!(
+                reply.get("records").is_none() && reply.get("links").is_none(),
+                "{error}"
+            );
+            Decision {
+                action: Some(action),
+                ..Default::default()
+            }
+        }
+    };
+    for link in &decision.links {
+        ensure!(
+            page.links.contains_key(&link.id),
+            "#{} is not a navigable link on this page",
+            link.id
+        );
+    }
+    let mut html = Vec::with_capacity(decision.records.len());
+    for record in &decision.records {
+        ensure!(
+            !record.title.trim().is_empty()
+                && !record.content.is_empty()
+                && !record.evidence.trim().is_empty(),
+            "a record needs a title, content references, and match evidence"
+        );
+        html.push(page.extract(&record.content)?);
+    }
+    Ok((decision, html))
 }
 
 /// Collect decisions against one immutable set of element IDs before changing pages.
@@ -27,79 +69,41 @@ pub fn inspect(
     feed: Option<&Url>,
 ) -> Result<Inspection> {
     let mut tools = PageTools::default();
-    let mut result = Inspection {
-        records: vec![],
-        links: vec![],
-        blocked: None,
-        next: None,
-    };
+    let mut result = Inspection::default();
     input["sources"] = serde_json::to_value(&page.sources)?;
     input["script_shell"] = json!(page.script_shell);
     input["feed_url"] = json!(feed);
     input["available_link_ids"] = json!(page.links.keys().collect::<Vec<_>>());
     let mut invalid_replies = 0;
-    let mut reviewed_selection = false;
     loop {
         input["tool_history"] = json!(tools.history);
         let reply: Value = model.decide(include_str!("inspect.txt"), &input)?;
-        let decision = match serde_json::from_value::<Decision>(reply.clone()) {
-            Ok(decision) => decision,
-            Err(error) => {
-                // A source read has no effect on pending matches or the active page.
-                let call = reply.get("action").unwrap_or(&reply).clone();
-                if let Ok(action @ Action::ReadSource { .. }) = serde_json::from_value(call) {
-                    Decision {
-                        records: vec![],
-                        links: vec![],
-                        action: Some(action),
-                        context: String::new(),
-                        blocked: None,
-                    }
-                } else {
-                    invalid_replies += 1;
-                    anyhow::ensure!(
-                        invalid_replies <= 2,
-                        "invalid page decision after feedback: {error}"
-                    );
-                    tools.history.push(json!({"invalid_reply": reply, "error": format!("Return the full decision object with records, links, action, context, and blocked. {error}")}));
-                    continue;
-                }
-            }
-        };
-        let validation = (|| -> Result<Vec<Value>> {
-            for link in &decision.links {
-                anyhow::ensure!(
-                    page.links.contains_key(&link.id),
-                    "#{} is not a navigable link on this page",
-                    link.id
-                );
-            }
-            decision.records.iter().map(|record| {
-                anyhow::ensure!(!record.title.trim().is_empty() && !record.content.is_empty() && !record.evidence.trim().is_empty(),
-                    "a record needs a title, content references, and match evidence");
-                Ok(json!({"title":record.title, "refs":record.content, "selected_html":page.extract(&record.content)?}))
-            }).collect()
-        })();
-        let previews = match validation {
-            Ok(previews) => previews,
+        let (decision, html) = match selection(&reply, page) {
+            Ok(selection) => selection,
             Err(error) => {
                 invalid_replies += 1;
-                anyhow::ensure!(
+                ensure!(
                     invalid_replies <= 2,
-                    "invalid page references after feedback: {error}"
+                    "invalid page decision after feedback: {error}"
                 );
                 tools
                     .history
-                    .push(json!({"invalid_reply":reply,"error":error.to_string()}));
+                    .push(json!({"invalid_reply": reply, "error": error.to_string()}));
                 continue;
             }
         };
-        if !reviewed_selection && !previews.is_empty() {
-            input["archive_review"] = json!({"proposal": reply, "fragments":previews});
-            reviewed_selection = true;
+        if input.get("archive_review").is_none() && !html.is_empty() {
+            let fragments: Vec<_> = decision.records.iter().zip(&html)
+                .map(|(record, html)| {
+                    json!({"title": record.title, "refs": record.content, "selected_html": html})
+                })
+                .collect();
+            input["archive_review"] = json!({"proposal":reply, "fragments":fragments});
             continue;
         }
-        result.records.extend(decision.records);
+        result
+            .records
+            .extend(decision.records.into_iter().zip(html));
         result.links.extend(decision.links);
         if let Some(reason) = decision.blocked.filter(|s| !s.trim().is_empty()) {
             result.blocked = Some(reason);
@@ -111,7 +115,7 @@ pub fn inspect(
             }
             break;
         };
-        if !tools.claim(&action)? {
+        if tools.already_called(&action) {
             result.blocked = Some("the model repeated a tool call on the same observation".into());
             break;
         }

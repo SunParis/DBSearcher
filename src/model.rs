@@ -65,31 +65,27 @@ impl Model {
     }
 
     pub fn decide<T: DeserializeOwned>(&self, system: &str, input: &Value) -> Result<T> {
-        let mut body = json!({
-            "model": self.settings.model_name,
-            "reasoning_effort": self.settings.effort,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": serde_json::to_string(input)?}
-            ]
-        });
-        let raw = self.completion(&body)?;
+        let mut messages = vec![
+            json!({"role":"system", "content":system}),
+            json!({"role":"user", "content":input.to_string()}),
+        ];
+        let raw = self.completion(&messages)?;
         match serde_json::from_str(&raw) {
             Ok(result) => Ok(result),
             Err(error) => {
-                let messages = body["messages"]
-                    .as_array_mut()
-                    .context("missing messages")?;
                 messages.push(json!({"role":"assistant","content":raw}));
                 messages.push(json!({"role":"user","content":format!("JSON validation failed: {error}. Return only the complete JSON object specified by the system instructions.")}));
-                serde_json::from_str(&self.completion(&body)?)
+                serde_json::from_str(&self.completion(&messages)?)
                     .context("invalid JSON after model feedback")
             }
         }
     }
 
-    fn completion(&self, body: &Value) -> Result<String> {
-        let bytes = self.request(body)?;
+    fn completion(&self, messages: &[Value]) -> Result<String> {
+        let bytes = self.request(&json!({
+            "model": self.settings.model_name, "reasoning_effort": self.settings.effort,
+            "messages": messages
+        }))?;
         let response: Value =
             serde_json::from_slice(&bytes).context("invalid API response JSON")?;
         let choice = &response["choices"][0];

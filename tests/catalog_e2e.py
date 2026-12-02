@@ -109,14 +109,14 @@ def decide(data):
     def ref(pattern):
         return int(re.search(r"#(\d+) " + pattern, outline)[1])
 
-    result = {"records": [], "links": [], "action": None, "context": "", "blocked": None}
+    result = {"records": [], "links": [], "action": None, "blocked": None}
     if data.get("script_shell"):
         result["blocked"] = "No usable catalog representation was available."
     elif "Catalog sign-in" in outline:
         result["action"] = {"type": "login", "username": ref('input .*"account"'),
                             "password": ref('input .*"password"'), "submit": ref("button")}
     elif "Choose category" in outline:
-        result["action"] = {"type": "search", "fields": [{"id": ref("select"), "value": "wet"}],
+        result["action"] = {"type": "search", "reason": "Filter by category", "fields": [{"id": ref("select"), "value": "wet"}],
                             "submit": ref("button")}
     elif "Wetlands reports" in outline or urlsplit(data["url"]).path == "/data/page2":
         result["links"] = [{"id": int(i), "context": "Wetlands report"}

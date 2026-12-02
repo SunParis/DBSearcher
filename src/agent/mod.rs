@@ -79,9 +79,8 @@ pub fn search(args: &Args, model: &Model, catalog: &Catalog, archive: &Archive) 
                 "pending_page_count":pending.len(), "previous_action":previous_action, "repeated_state":!fresh});
             let decision = inspect::inspect(model, catalog, args, &page, input, feed.as_ref())
                 .with_context(|| format!("interpreting page state {pages}"))?;
-            for record in &decision.records {
-                let html = page.extract(&record.content)?;
-                let path = archive.save(&page.url, record, &html)?;
+            for (record, html) in &decision.records {
+                let path = archive.save(&page.url, record, html)?;
                 if records.insert(path.clone()) {
                     println!("Record: {}", path.display());
                 }
@@ -101,7 +100,7 @@ pub fn search(args: &Args, model: &Model, catalog: &Catalog, archive: &Archive) 
                     pending.push_back((url.clone(), link.context));
                 }
             }
-            if let Some(reason) = decision.blocked.filter(|s| !s.trim().is_empty()) {
+            if let Some(reason) = decision.blocked {
                 blocked.push(format!("page state {pages}: {reason}"));
                 break;
             }

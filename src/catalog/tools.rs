@@ -1,5 +1,5 @@
 //! Page-provided sources and read-only catalog requests available to the model.
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -32,14 +32,15 @@ impl Source {
 #[derive(Default)]
 pub struct PageTools {
     pub history: Vec<Value>,
-    excerpts: Vec<String>,
     cache: HashMap<u32, String>,
-    attempted: HashSet<String>,
 }
 
 impl PageTools {
-    pub fn claim(&mut self, action: &Action) -> Result<bool> {
-        Ok(self.attempted.insert(serde_json::to_string(action)?))
+    pub fn already_called(&self, action: &Action) -> bool {
+        let call = json!(action);
+        self.history
+            .iter()
+            .any(|entry| entry.get("call") == Some(&call))
     }
 
     fn source<'a>(&'a mut self, catalog: &Catalog, page: &'a Page, source: u32) -> Result<&'a str> {
@@ -47,16 +48,12 @@ impl PageTools {
             .sources
             .get(&source)
             .context("unknown source ID on this page")?;
-        Ok(if let Some(url) = &entry.url {
-            if let std::collections::hash_map::Entry::Vacant(slot) = self.cache.entry(source) {
-                slot.insert(catalog.script(url)?);
-            }
-            self.cache
-                .get(&source)
-                .context("source unavailable")?
-                .as_str()
-        } else {
-            entry.text.as_str()
+        let Some(url) = &entry.url else {
+            return Ok(&entry.text);
+        };
+        Ok(match self.cache.entry(source) {
+            Entry::Occupied(slot) => slot.into_mut(),
+            Entry::Vacant(slot) => slot.insert(catalog.script(url)?),
         })
     }
 
@@ -119,9 +116,8 @@ impl PageTools {
             .nth(6000)
             .map(|(i, _)| i)
             .unwrap_or(tail.len());
-        let excerpt = tail[..end].to_owned();
+        let excerpt = &tail[..end];
         let next_offset = (end < tail.len()).then(|| start + excerpt.chars().count());
-        self.excerpts.push(excerpt.clone());
         Ok(json!({"text":excerpt, "start":start, "next_offset":next_offset}))
     }
 
@@ -144,7 +140,11 @@ impl PageTools {
             "data endpoint must be on the catalog origin and have no fragment"
         );
         let feed = url.clone();
-        let declared = self.excerpts.iter().any(|text| declares(text, endpoint))
+        let declared = self
+            .history
+            .iter()
+            .filter_map(|entry| entry.pointer("/result/text")?.as_str())
+            .any(|text| declares(text, endpoint))
             || previous_feed == Some(&feed)
             || page.links.values().any(|link| link == &feed);
         ensure!(
@@ -186,7 +186,7 @@ mod tests {
         let url = Url::parse("https://catalog.test/reports/index").unwrap();
         let page = Page::parse(url, "<main>Reports</main>").unwrap();
         let tools = PageTools {
-            excerpts: vec!["fetch('../feed?kind=wet')".into()],
+            history: vec![json!({"result": {"text":"fetch('../feed?kind=wet')"}})],
             ..Default::default()
         };
         let query = BTreeMap::from([("after".into(), "a&b +/".into())]);
@@ -208,7 +208,9 @@ mod tests {
         let url = Url::parse("https://catalog.test/start").unwrap();
         let page = Page::parse(url, "<main>Records</main>").unwrap();
         let tools = PageTools {
-            excerpts: vec!["fetch('/reports/items'); fetch('https://elsewhere.test/feed')".into()],
+            history: vec![
+                json!({"result": {"text":"fetch('/reports/items'); fetch('https://elsewhere.test/feed')"}}),
+            ],
             ..Default::default()
         };
         for path in ["/reports", "/missing", "https://elsewhere.test/feed"] {
