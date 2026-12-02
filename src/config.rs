@@ -8,6 +8,9 @@ use url::Url;
 #[derive(Parser)]
 #[command(version, about)]
 pub struct Args {
+    /// Show HTTP timing, model attempts, tool results and queue details on stderr.
+    #[arg(short, long)]
+    pub verbose: bool,
     /// TOML file containing the [llm] connection settings.
     #[arg(long)]
     pub llm_config: PathBuf,

@@ -1,13 +1,17 @@
 //! Let the model inspect a single observation and act on each tool result.
+use std::time::Instant;
+
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tracing::{debug, info, info_span, warn};
 use url::Url;
 
 use super::protocol::{Action, Decision, Link, Record};
 use crate::{
     catalog::{Catalog, Page, PageTools},
     config::Args,
+    diagnostics::address,
     model::Model,
 };
 
@@ -75,13 +79,15 @@ pub fn inspect(
     input["feed_url"] = json!(feed);
     input["available_link_ids"] = json!(page.links.keys().collect::<Vec<_>>());
     let mut invalid_replies = 0;
-    loop {
+    for turn in 1_u64.. {
+        let _decision = info_span!("decision", turn).entered();
         input["tool_history"] = json!(tools.history);
-        let reply: Value = model.decide(include_str!("inspect.txt"), &input)?;
+        let reply: Value = model.decide("inspection", include_str!("inspect.txt"), &input)?;
         let (decision, html) = match selection(&reply, page) {
             Ok(selection) => selection,
             Err(error) => {
                 invalid_replies += 1;
+                warn!(invalid_replies, %error, "Invalid page decision");
                 ensure!(
                     invalid_replies <= 2,
                     "invalid page decision after feedback: {error}"
@@ -92,12 +98,23 @@ pub fn inspect(
                 continue;
             }
         };
+        debug!(
+            records = decision.records.len(),
+            links = decision.links.len(),
+            action = decision.action.as_ref().map(Action::name).unwrap_or("none"),
+            blocked = decision.blocked.is_some(),
+            "Model decision received"
+        );
         if input.get("archive_review").is_none() && !html.is_empty() {
             let fragments: Vec<_> = decision.records.iter().zip(&html)
                 .map(|(record, html)| {
                     json!({"title": record.title, "refs": record.content, "selected_html": html})
                 })
                 .collect();
+            info!(
+                records = fragments.len(),
+                "Requesting archive selection review"
+            );
             input["archive_review"] = json!({"proposal":reply, "fragments":fragments});
             continue;
         }
@@ -115,26 +132,45 @@ pub fn inspect(
             }
             break;
         };
+        let _tool = info_span!("tool", name = action.name()).entered();
         if tools.already_called(&action) {
+            warn!("Repeated tool call on this page");
             result.blocked = Some("the model repeated a tool call on the same observation".into());
             break;
         }
+        info!("Running tool");
+        let started = Instant::now();
         let next = match &action {
-            Action::OpenJson { source, after } => tools
-                .open_json(catalog, page, *source, after)
-                .map(|p| (p, None)),
+            Action::OpenJson { source, after } => {
+                debug!(source, "Opening JSON from source");
+                tools
+                    .open_json(catalog, page, *source, after)
+                    .map(|p| (p, None))
+            }
             Action::ReadSource {
                 source,
                 find,
                 offset,
             } => {
-                let response = tools.read(catalog, page, *source, find.as_deref(), *offset);
-                let observation =
-                    response.unwrap_or_else(|error| json!({"error":error.to_string()}));
-                tools
-                    .history
-                    .push(json!({"call":action, "result":observation}));
-                continue;
+                debug!(
+                    source,
+                    offset,
+                    text_search = find.is_some(),
+                    "Reading source"
+                );
+                match tools.read(catalog, page, *source, find.as_deref(), *offset) {
+                    Ok(observation) => {
+                        debug!(
+                            elapsed_ms = started.elapsed().as_millis(),
+                            "Source read complete"
+                        );
+                        tools
+                            .history
+                            .push(json!({"call":action, "result":observation}));
+                        continue;
+                    }
+                    Err(error) => Err(error),
+                }
             }
             Action::GetData { endpoint, query } => tools
                 .data_url(page, endpoint, query, feed)
@@ -145,12 +181,17 @@ pub fn inspect(
         };
         match next {
             Ok((next_page, feed)) => {
+                debug!(url = %address(&next_page.url), elapsed_ms = started.elapsed().as_millis(), "Tool returned a page");
                 result.next = Some((action, next_page, decision.context, feed));
                 break;
             }
-            Err(error) => tools
-                .history
-                .push(json!({"call":action, "result":{"error":error.to_string()}})),
+            Err(error) => {
+                let reason = format!("{error:#}");
+                warn!(%reason, elapsed_ms = started.elapsed().as_millis(), "Tool failed");
+                tools
+                    .history
+                    .push(json!({"call":action, "result":{"error":reason}}));
+            }
         }
     }
     Ok(result)

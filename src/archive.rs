@@ -53,6 +53,7 @@ impl Archive {
                 Err(err) if err.kind() == ErrorKind::NotFound => break path,
                 Err(err) => return Err(err.into()),
                 Ok(meta) if meta.is_dir() && stored_id(&path).as_deref() == Some(&id) => {
+                    tracing::debug!(record_id = &id[..10], "Reused archived record");
                     return Ok(path);
                 }
                 Ok(_) => suffix += 1,
@@ -77,6 +78,11 @@ impl Archive {
             serde_json::to_vec_pretty(&metadata)?,
         )?;
         fs::rename(stage.path(), &path).context("publishing record directory")?;
+        tracing::debug!(
+            record_id = &id[..10],
+            html_bytes = fragment.len(),
+            "Published record"
+        );
         Ok(path)
     }
 }

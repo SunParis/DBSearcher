@@ -22,6 +22,20 @@ The four flags above are required. The starting URL can be a listing, form, deta
 - The model service must support OpenAI-compatible Chat Completions, `reasoning_effort` and JSON text replies. A bare host uses `/v1/chat/completions`. A base path gains `/chat/completions`. A full endpoint is also accepted.
 - A model request gets an initial attempt and up to **10 retries** for connection or transfer failures, HTTP 408, 429 or 5xx. Backoff grows from one to sixteen seconds unless the service supplies a numeric `Retry-After`. The client sets no output token limit.
 
+## Diagnostics
+
+Progress and warnings go to stderr with UTC timestamps. Each page has an ID and address. Decision turns and tool names show which operation was running when a retry, validation error or blocked branch occurred. Record paths and the final counts go to stdout.
+
+Add `-v` or `--verbose` to include catalog HTTP methods and status codes, time to response headers, model request attempts and timings, decision and queue counts, source references and archive writes. The following command saves the diagnostic log during a search.
+
+```sh
+./target/release/dbsearcher --verbose --llm-config ./llm.toml \
+  --url https://books.toscrape.com/ --query "Find books about hiking" \
+  --output ./books 2>dbsearcher.log
+```
+
+HTTP request logs use the origin and path, omitting query strings and fragments. Model and form traffic is logged as operations and counts. Failure reasons can include site-specific text.
+
 ## Results
 
 ```text

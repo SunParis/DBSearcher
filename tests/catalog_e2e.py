@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 QUERY = "Collect every Wetlands report published in 2024. Save the complete report and both dates."
 USER = "catalog-reader"
 PASSWORD = "fixture-credential"
+PRIVATE_QUERY = "fixture-private-query"
 REPORTS = {
     "marsh": ("Marsh Census", "2024-01-05", "2025-02-01"),
     "river": ("River Census", "2024-11-12", "2024-12-01"),
@@ -48,7 +49,9 @@ class Handler(BaseHTTPRequestHandler):
         if target.path == "/favicon.ico":
             self.send_body("", 404)
         elif target.path == "/shell":
-            self.send_body('<div id="app"></div><script src="/app.js"></script>')
+            self.send_body(f'<div id="app"></div><script src="/app.js?access={PRIVATE_QUERY}"></script>')
+        elif target.path == "/app.js":
+            self.send_body("Unavailable", 503, content_type="text/plain")
         elif target.path == "/partial":
             self.send_body("""<h1>Wetlands reports</h1><p>Page 1 of 2</p>
                 <a href="/report/marsh">Marsh Census</a>
@@ -111,7 +114,12 @@ def decide(data):
 
     result = {"records": [], "links": [], "action": None, "blocked": None}
     if data.get("script_shell"):
-        result["blocked"] = "No usable catalog representation was available."
+        if data["tool_history"]:
+            reason = data["tool_history"][-1]["result"]["error"]
+            assert "/app.js" in reason and "503" in reason and PRIVATE_QUERY not in reason
+            result["blocked"] = "No usable catalog representation was available."
+        else:
+            result["action"] = {"type": "read_source", "source": int(next(iter(data["sources"])))}
     elif "Catalog sign-in" in outline:
         result["action"] = {"type": "login", "username": ref('input .*"account"'),
                             "password": ref('input .*"password"'), "submit": ref("button")}
@@ -167,11 +175,18 @@ def main():
         env["PATH"] = temp
         for variable in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
             env.pop(variable, None)
-        run = subprocess.run(command, env=env, check=False)
+        run = subprocess.run([*command, "--verbose"], env=env, capture_output=not args.llm_config, text=True)
         assert not server.errors, server.errors
-        run.check_returncode()
+        assert run.returncode == 0, run.stderr
         if not args.llm_config:
             assert server.failures == 10
+            assert "retry=10 max_retries=10" in run.stderr
+            assert "Sending catalog request" in run.stderr and "status=200" in run.stderr
+            assert "Received model response" in run.stderr and "elapsed_ms=" in run.stderr
+            assert 'tool{name="login"}' in run.stderr and "Requesting archive selection review" in run.stderr
+            assert "Published record" in run.stderr and "Queue updated" in run.stderr
+            assert all(value not in run.stderr for value in (USER, PASSWORD, "fixture-api-key", "fixture-login-token"))
+            assert "Records matched: 2" in run.stdout and "DEBUG" not in run.stdout
         assert {p.name for p in output.iterdir() if p.is_dir()} == {"Marsh Census", "River Census"}
         for key in ("marsh", "river"):
             title, published, updated = REPORTS[key]
@@ -190,6 +205,12 @@ def main():
                           "--query", QUERY, "--output", branch_output]
                 run = subprocess.run(branch, env=env, capture_output=True, text=True)
                 assert run.returncode != 0 and "search incomplete" in run.stderr, run.stderr
+                assert " WARN " in run.stderr and "Search failed" in run.stderr and " DEBUG " not in run.stderr
+                if path == "/shell":
+                    line = next(line for line in run.stderr.splitlines() if "Tool failed" in line)
+                    assert "page{id=1 " in line and "/shell" in line and "decision{turn=1}" in line
+                    assert 'tool{name="read_source"}' in line and "/app.js" in line and "503" in line
+                    assert PRIVATE_QUERY not in run.stderr
                 assert {p.name for p in branch_output.iterdir() if p.is_dir()} == expected
             assert not server.errors, server.errors
             print("Verified incomplete searches for a script shell and inaccessible pagination.")

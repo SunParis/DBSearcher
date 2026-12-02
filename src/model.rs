@@ -1,13 +1,19 @@
 //! OpenAI-compatible Chat Completions transport and retry policy.
-use std::{fs, path::Path, thread, time::Duration};
+use std::{
+    fs,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{StatusCode, blocking::Client, redirect::Policy};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use tracing::{debug, info, info_span, warn};
 use url::Url;
 
-use crate::config::validate_http;
+use crate::{config::validate_http, diagnostics::address};
 
 const RETRIES: u32 = 10;
 
@@ -58,13 +64,21 @@ impl Model {
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(300))
             .build()?;
+        debug!(model = %llm.model_name, endpoint = %address(&llm.url), effort = %llm.effort, "Model configured");
         Ok(Self {
             client,
             settings: llm,
         })
     }
 
-    pub fn decide<T: DeserializeOwned>(&self, system: &str, input: &Value) -> Result<T> {
+    pub fn decide<T: DeserializeOwned>(
+        &self,
+        phase: &str,
+        system: &str,
+        input: &Value,
+    ) -> Result<T> {
+        let _phase = info_span!("model", phase).entered();
+        info!("Waiting for model response");
         let mut messages = vec![
             json!({"role":"system", "content":system}),
             json!({"role":"user", "content":input.to_string()}),
@@ -73,6 +87,11 @@ impl Model {
         match serde_json::from_str(&raw) {
             Ok(result) => Ok(result),
             Err(error) => {
+                warn!(
+                    line = error.line(),
+                    column = error.column(),
+                    "Model reply failed JSON validation; requesting correction"
+                );
                 messages.push(json!({"role":"assistant","content":raw}));
                 messages.push(json!({"role":"user","content":format!("JSON validation failed: {error}. Return only the complete JSON object specified by the system instructions.")}));
                 serde_json::from_str(&self.completion(&messages)?)
@@ -104,6 +123,8 @@ impl Model {
     fn request(&self, body: &Value) -> Result<Vec<u8>> {
         let mut retry = 0_u32;
         loop {
+            let start = Instant::now();
+            debug!(attempt = retry + 1, "Sending model request");
             let result = self
                 .client
                 .post(self.settings.url.clone())
@@ -113,8 +134,16 @@ impl Model {
             let mut delay = Duration::from_secs(1 << retry.min(4));
             let problem = match result {
                 Ok(resp) if resp.status().is_success() => match resp.bytes() {
-                    Ok(bytes) => return Ok(bytes.to_vec()),
-                    Err(err) => err.without_url().to_string(),
+                    Ok(bytes) => {
+                        debug!(
+                            attempt = retry + 1,
+                            elapsed_ms = start.elapsed().as_millis(),
+                            bytes = bytes.len(),
+                            "Received model response"
+                        );
+                        return Ok(bytes.to_vec());
+                    }
+                    Err(err) => anyhow::Error::from(err.without_url()),
                 },
                 Ok(resp) => {
                     let status = resp.status();
@@ -131,21 +160,18 @@ impl Model {
                     {
                         delay = Duration::from_secs(seconds);
                     }
-                    format!("HTTP {status}")
+                    anyhow::anyhow!("HTTP {status}")
                 }
                 Err(err) if err.is_builder() => return Err(err.without_url().into()),
-                Err(err) => err.without_url().to_string(),
+                Err(err) => anyhow::Error::from(err.without_url()),
             };
             ensure!(
                 retry < RETRIES,
-                "model connection failed after {RETRIES} retries ({problem})"
+                "model connection failed after {RETRIES} retries ({problem:#})"
             );
             retry += 1;
-            eprintln!(
-                "Model request failed ({problem}). Retry {}/{RETRIES} in {}s.",
-                retry,
-                delay.as_secs()
-            );
+            warn!(problem = %format_args!("{problem:#}"), retry, max_retries = RETRIES, delay_s = delay.as_secs(),
+                elapsed_ms = start.elapsed().as_millis(), "Retrying model request");
             thread::sleep(delay);
         }
     }

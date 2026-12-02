@@ -8,8 +8,9 @@ use anyhow::{Context, Result, ensure};
 use chrono::Local;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use tracing::{debug, info, info_span, warn};
 
-use crate::{archive::Archive, catalog::Catalog, config::Args, model::Model};
+use crate::{archive::Archive, catalog::Catalog, config::Args, diagnostics::address, model::Model};
 use protocol::Plan;
 pub use protocol::{Action, Record};
 
@@ -21,6 +22,7 @@ pub struct Summary {
 pub fn search(args: &Args, model: &Model, catalog: &Catalog, archive: &Archive) -> Result<Summary> {
     let plan: Plan = model
         .decide(
+            "planning",
             include_str!("plan.txt"),
             &json!({
                 "query": args.query, "search_started_at": Local::now().to_rfc3339()
@@ -31,6 +33,7 @@ pub fn search(args: &Args, model: &Model, catalog: &Catalog, archive: &Archive) 
         plan.limit != Some(0),
         "model returned an invalid record count"
     );
+    info!(limit = ?plan.limit, "Search plan ready");
     let mut pending = VecDeque::from([(args.url.clone(), String::new())]);
     let mut scheduled = HashSet::from([args.url.clone()]);
     let mut seen_states = HashSet::new();
@@ -38,6 +41,7 @@ pub fn search(args: &Args, model: &Model, catalog: &Catalog, archive: &Archive) 
     let mut pages = 0;
     let mut blocked = Vec::new();
     while let Some((url, mut context)) = pending.pop_front() {
+        info!(url = %address(&url), remaining = pending.len(), "Opening queued page");
         let mut page = catalog.visit(&url)?;
         let mut previous_action = None;
         let mut feed = None;
@@ -46,12 +50,14 @@ pub fn search(args: &Args, model: &Model, catalog: &Catalog, archive: &Archive) 
             let state = (page.url.clone(), Sha256::digest(page.outline.as_bytes()));
             let fresh = seen_states.insert(state);
             if !fresh && previous_action.is_none() {
+                debug!(url = %address(&page.url), "Skipping previously inspected page");
                 break;
             }
             if fresh {
                 repeated = 0;
             } else {
                 repeated += 1;
+                warn!(url = %address(&page.url), repeated, "Control returned to an examined page");
                 ensure!(
                     !matches!(previous_action, Some(Action::Login { .. })),
                     "sign-in returned to an already examined page; check the catalog credentials"
@@ -63,9 +69,14 @@ pub fn search(args: &Args, model: &Model, catalog: &Catalog, archive: &Archive) 
             }
             scheduled.insert(page.url.clone());
             pages += 1;
-            eprintln!(
-                "Inspecting page state {pages} ({} records matched).",
-                records.len()
+            let _page = info_span!("page", id = pages, url = %address(&page.url)).entered();
+            info!(
+                matched = records.len(),
+                pending = pending.len(),
+                links = page.links.len(),
+                sources = page.sources.len(),
+                script_shell = page.script_shell,
+                "Inspecting page"
             );
             let known: Vec<_> = page
                 .links
@@ -80,17 +91,24 @@ pub fn search(args: &Args, model: &Model, catalog: &Catalog, archive: &Archive) 
             let decision = inspect::inspect(model, catalog, args, &page, input, feed.as_ref())
                 .with_context(|| format!("interpreting page state {pages}"))?;
             for (record, html) in &decision.records {
-                let path = archive.save(&page.url, record, html)?;
+                let path = archive.save(&page.url, record, html).with_context(|| {
+                    format!(
+                        "archiving a record from page {pages} ({})",
+                        address(&page.url)
+                    )
+                })?;
                 if records.insert(path.clone()) {
                     println!("Record: {}", path.display());
                 }
                 if plan.limit.is_some_and(|limit| records.len() >= limit) {
+                    info!(matched = records.len(), "Requested record count reached");
                     return Ok(Summary {
                         records: records.len(),
                         pages,
                     });
                 }
             }
+            let before = pending.len();
             for link in decision.links {
                 let url = page
                     .links
@@ -100,8 +118,18 @@ pub fn search(args: &Args, model: &Model, catalog: &Catalog, archive: &Archive) 
                     pending.push_back((url.clone(), link.context));
                 }
             }
+            debug!(
+                added = pending.len() - before,
+                pending = pending.len(),
+                matched = records.len(),
+                "Queue updated"
+            );
             if let Some(reason) = decision.blocked {
-                blocked.push(format!("page state {pages}: {reason}"));
+                warn!(%reason, "Branch incomplete");
+                blocked.push(format!(
+                    "page state {pages} ({}): {reason}",
+                    address(&page.url)
+                ));
                 break;
             }
             let Some((action, next, navigation_context, next_feed)) = decision.next else {

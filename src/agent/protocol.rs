@@ -49,6 +49,19 @@ pub enum Action {
     },
 }
 
+impl Action {
+    /// Identify the operation without including form values, cursors or script text.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::OpenJson { .. } => "open_json",
+            Self::ReadSource { .. } => "read_source",
+            Self::GetData { .. } => "get_data",
+            Self::Search { .. } => "search",
+            Self::Login { .. } => "login",
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct Field {
     pub id: u32,

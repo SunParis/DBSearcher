@@ -5,15 +5,22 @@ mod structured;
 mod tools;
 pub use tools::PageTools;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
-use reqwest::{Method, Proxy, blocking::Client, header::CONTENT_TYPE, redirect::Policy};
+use reqwest::{
+    Method, Proxy,
+    blocking::{Client, Response},
+    header::CONTENT_TYPE,
+    redirect::Policy,
+};
+use tracing::debug;
 use url::Url;
 
 use crate::{
     agent::Action,
     config::{Args, validate_http},
+    diagnostics::address,
 };
 pub use page::Page;
 
@@ -51,12 +58,7 @@ impl Catalog {
     }
 
     fn script(&self, url: &Url) -> Result<String> {
-        validate_http(url)?;
-        ensure!(
-            url.origin() == self.origin,
-            "script belongs to another origin"
-        );
-        let response = self.client.get(url.clone()).send()?.error_for_status()?;
+        let response = self.send(Method::GET, url.clone(), &[])?;
         let mime = response
             .headers()
             .get(CONTENT_TYPE)
@@ -66,7 +68,7 @@ impl Catalog {
             !mime.starts_with("text/html"),
             "script request returned an HTML page"
         );
-        Ok(response.text()?)
+        Ok(response.text().map_err(reqwest::Error::without_url)?)
     }
 
     pub fn visit(&self, url: &Url) -> Result<Page> {
@@ -78,21 +80,8 @@ impl Catalog {
         self.fetch(submission.method, submission.url, &submission.fields)
     }
 
-    fn fetch(&self, method: Method, mut url: Url, fields: &[(String, String)]) -> Result<Page> {
-        validate_http(&url)?;
-        ensure!(
-            url.origin() == self.origin,
-            "catalog action left the configured origin"
-        );
-        if method == Method::GET && !fields.is_empty() {
-            url.query_pairs_mut().extend_pairs(fields);
-        }
-        let request = if method == Method::POST {
-            self.client.post(url).form(fields)
-        } else {
-            self.client.get(url)
-        };
-        let response = request.send()?.error_for_status()?;
+    fn fetch(&self, method: Method, url: Url, fields: &[(String, String)]) -> Result<Page> {
+        let response = self.send(method, url, fields)?;
         let media_type = response
             .headers()
             .get(CONTENT_TYPE)
@@ -106,7 +95,10 @@ impl Catalog {
         let mut url = response.url().clone();
         url.set_fragment(None);
         if media_type == "application/json" || media_type.ends_with("+json") {
-            let json = response.json().context("reading catalog JSON")?;
+            let json = response
+                .json()
+                .map_err(reqwest::Error::without_url)
+                .context("reading catalog JSON")?;
             return Page::parse(url, &structured::html(&json));
         }
         if !matches!(
@@ -115,6 +107,35 @@ impl Catalog {
         ) {
             bail!("unsupported catalog content type {media_type}");
         }
-        Page::parse(url, &response.text()?)
+        Page::parse(url, &response.text().map_err(reqwest::Error::without_url)?)
+    }
+
+    fn send(&self, method: Method, mut url: Url, fields: &[(String, String)]) -> Result<Response> {
+        validate_http(&url)?;
+        ensure!(
+            url.origin() == self.origin,
+            "catalog action left the configured origin"
+        );
+        if method == Method::GET && !fields.is_empty() {
+            url.query_pairs_mut().extend_pairs(fields);
+        }
+        let target = address(&url);
+        debug!(%method, url = %target, "Sending catalog request");
+        let start = Instant::now();
+        let request = if method == Method::POST {
+            self.client.post(url).form(fields)
+        } else {
+            self.client.get(url)
+        };
+        let response = request
+            .send()
+            .map_err(reqwest::Error::without_url)
+            .with_context(|| format!("catalog {method} {target}"))?;
+        debug!(%method, url = %address(response.url()), status = response.status().as_u16(),
+            headers_ms = start.elapsed().as_millis(), "Received catalog headers");
+        response
+            .error_for_status()
+            .map_err(reqwest::Error::without_url)
+            .with_context(|| format!("catalog {method} {target}"))
     }
 }
