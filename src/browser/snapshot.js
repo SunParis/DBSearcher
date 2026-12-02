@@ -37,11 +37,16 @@ function capture(element, depth) {
     if (tag === "img" && element.alt) copy.textContent = element.alt;
     if (tag === "time" && element.dateTime) copy.setAttribute("datetime", element.dateTime);
     if (tag === "a" && element.hasAttribute("href")) {
-        const target = new URL(element.href, document.baseURI);
-        if (["http:", "https:"].includes(target.protocol) && !target.username && !target.password) {
+        const href = element.getAttribute("href").trim();
+        const target = URL.parse(href, document.baseURI);
+        if (target && ["http:", "https:"].includes(target.protocol) && !target.username && !target.password) {
             copy.setAttribute("href", target.href);
-            if (target.origin === location.origin) links[id] = target.href;
+            if (target.origin === location.origin && href && href !== "#") links[id] = target.href;
+            else notes.queueable = false;
             notes.href = target.href;
+        } else {
+            notes.clickable = true;
+            notes.queueable = false;
         }
     }
     elements.set(id, element);

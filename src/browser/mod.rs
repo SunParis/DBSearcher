@@ -50,7 +50,20 @@ impl Browser {
             include_str!("snapshot.js"),
             json!([origin.origin().ascii_serialization()]),
         )?;
-        serde_json::from_value(value).context("decoding the catalog page")
+        let page: Page = serde_json::from_value(value).context("decoding the catalog page")?;
+        ensure!(
+            page.url.origin() == origin.origin(),
+            "the page left the catalog origin"
+        );
+        ensure!(
+            page.links
+                .values()
+                .all(|url| url.origin() == origin.origin()
+                    && url.username().is_empty()
+                    && url.password().is_none()),
+            "invalid catalog link in snapshot"
+        );
+        Ok(page)
     }
 
     pub fn extract(&self, ids: &[u32]) -> Result<String> {

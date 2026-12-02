@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use chrono::Local;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -20,14 +21,14 @@ pub struct Summary {
     pub pages: usize,
 }
 
-pub fn search(
-    args: &Args,
-    model: &Model,
-    browser: &mut Browser,
-    archive: &Archive,
-) -> Result<Summary> {
+pub fn search(args: &Args, model: &Model, browser: &Browser, archive: &Archive) -> Result<Summary> {
     let plan: Plan = model
-        .decide(include_str!("plan.txt"), &json!({"query":args.query}))
+        .decide(
+            include_str!("plan.txt"),
+            &json!({
+                "query": args.query, "search_started_at": Local::now().to_rfc3339()
+            }),
+        )
         .context("interpreting the search request")?;
     ensure!(
         plan.limit != Some(0),
@@ -40,18 +41,29 @@ pub fn search(
     let mut pages = 0;
     while let Some((url, mut context)) = pending.pop_front() {
         browser.visit(&url)?;
-        let mut after_action = false;
+        let mut previous_action = None;
         let mut waits = 0;
+        let mut repeated = 0;
         loop {
             let page = browser.observe(&args.url)?;
             let state = (page.url.clone(), Sha256::digest(page.outline.as_bytes()));
             let fresh = seen_states.insert(state);
-            if !fresh && waits == 0 {
-                ensure!(
-                    !after_action,
-                    "a catalog control returned to an already examined page state"
-                );
+            if !fresh && previous_action.is_none() {
                 break;
+            }
+            if fresh {
+                repeated = 0;
+                waits = 0;
+            } else if !matches!(previous_action, Some(Action::Wait)) {
+                repeated += 1;
+                ensure!(
+                    !matches!(previous_action, Some(Action::Login { .. })),
+                    "sign-in returned to an already examined page; check the catalog credentials"
+                );
+                ensure!(
+                    repeated <= 2,
+                    "catalog controls repeatedly returned to an already examined page state"
+                );
             }
             scheduled.insert(page.url.clone());
             pages += 1;
@@ -67,7 +79,8 @@ pub fn search(
                 .collect();
             let input = json!({"request":args.query, "plan":plan, "url":page.url, "title":page.title,
                 "outline":page.outline, "context":context, "already_scheduled_link_ids":known,
-                "credentials_available":args.username.is_some(), "matched_count":records.len()});
+                "credentials_available":args.username.is_some(), "matched_count":records.len(),
+                "previous_action":previous_action, "repeated_state":!fresh});
             let decision: Decision = model
                 .decide(include_str!("inspect.txt"), &input)
                 .with_context(|| format!("interpreting page state {pages}"))?;
@@ -115,7 +128,7 @@ pub fn search(
                 browser.act(&action, &page, args)?;
             }
             context = decision.context;
-            after_action = true;
+            previous_action = Some(action);
         }
     }
     Ok(Summary {

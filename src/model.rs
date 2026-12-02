@@ -90,7 +90,8 @@ impl Model {
     }
 
     fn request(&self, body: &Value) -> Result<Vec<u8>> {
-        for retry in 0..=RETRIES {
+        let mut retry = 0_u32;
+        loop {
             let result = self
                 .client
                 .post(self.settings.url.clone())
@@ -127,14 +128,14 @@ impl Model {
                 retry < RETRIES,
                 "model connection failed after {RETRIES} retries ({problem})"
             );
+            retry += 1;
             eprintln!(
                 "Model request failed ({problem}). Retry {}/{RETRIES} in {}s.",
-                retry + 1,
+                retry,
                 delay.as_secs()
             );
             thread::sleep(delay);
         }
-        unreachable!("the final attempt always returns")
     }
 }
 

@@ -13,11 +13,11 @@ fn main() -> Result<()> {
     args.validate()?;
     let model = model::Model::open(&args.llm_config)?;
     let archive = archive::Archive::open(&args.output)?;
-    let mut browser = browser::Browser::launch(args.proxy.as_ref())
+    let browser = browser::Browser::launch(args.proxy.as_ref())
         .context("starting Chromium through ChromeDriver")?;
-    let summary = agent::search(&args, &model, &mut browser, &archive)?;
+    let summary = agent::search(&args, &model, &browser, &archive)?;
     println!(
-        "Matched {} records across {} page states.",
+        "Records matched: {}. Page states examined: {}.",
         summary.records, summary.pages
     );
     Ok(())
