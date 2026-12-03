@@ -10,7 +10,13 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use tracing::{debug, info, info_span, warn};
 
-use crate::{archive::Archive, catalog::Catalog, config::Args, diagnostics::address, model::Model};
+use crate::{
+    archive::{Archive, SingleFile},
+    catalog::Catalog,
+    config::Args,
+    diagnostics::address,
+    model::Model,
+};
 use protocol::Plan;
 pub use protocol::{Action, Record};
 
@@ -19,7 +25,12 @@ pub struct Summary {
     pub pages: usize,
 }
 
-pub fn search(args: &Args, model: &Model, catalog: &Catalog, archive: &Archive) -> Result<Summary> {
+pub fn search(
+    args: &Args,
+    model: &Model,
+    catalog: &mut Catalog,
+    archive: &Archive,
+) -> Result<Summary> {
     let plan: Plan = model
         .decide(
             "planning",
@@ -38,16 +49,29 @@ pub fn search(args: &Args, model: &Model, catalog: &Catalog, archive: &Archive) 
     let mut scheduled = HashSet::from([args.url.clone()]);
     let mut seen_states = HashSet::new();
     let mut records = HashSet::new();
+    let mut snapshots = SingleFile::new(args);
     let mut pages = 0;
     let mut blocked = Vec::new();
     while let Some((url, mut context)) = pending.pop_front() {
         info!(url = %address(&url), remaining = pending.len(), "Opening queued page");
-        let mut page = catalog.visit(&url)?;
+        let mut page = match catalog.visit(&url, args) {
+            Ok(page) => page,
+            Err(error) => {
+                let failure = format!("{}: {error:#}", address(&url));
+                warn!(reason = %failure, "Branch incomplete");
+                blocked.push(failure);
+                continue;
+            }
+        };
         let mut previous_action = None;
         let mut feed = None;
         let mut repeated = 0;
         loop {
-            let state = (page.url.clone(), Sha256::digest(page.outline.as_bytes()));
+            let state = (
+                page.generation.is_some(),
+                page.url.clone(),
+                Sha256::digest(page.outline.as_bytes()),
+            );
             let fresh = seen_states.insert(state);
             if !fresh && previous_action.is_none() {
                 debug!(url = %address(&page.url), "Skipping previously inspected page");
@@ -58,14 +82,22 @@ pub fn search(args: &Args, model: &Model, catalog: &Catalog, archive: &Archive) 
             } else {
                 repeated += 1;
                 warn!(url = %address(&page.url), repeated, "Control returned to an examined page");
-                ensure!(
-                    !matches!(previous_action, Some(Action::Login { .. })),
-                    "sign-in returned to an already examined page; check the catalog credentials"
-                );
-                ensure!(
-                    repeated <= 2,
-                    "catalog controls repeatedly returned to an already examined page state"
-                );
+                let problem = if matches!(previous_action, Some(Action::Login { .. }))
+                    && !page.http_fallback
+                {
+                    Some(
+                        "sign-in returned to an already examined page; check the catalog credentials",
+                    )
+                } else if repeated > 2 {
+                    Some("catalog controls repeatedly returned to an already examined page state")
+                } else {
+                    None
+                };
+                if let Some(problem) = problem {
+                    warn!(reason = problem, "Branch incomplete");
+                    blocked.push(format!("{}: {problem}", address(&page.url)));
+                    break;
+                }
             }
             scheduled.insert(page.url.clone());
             pages += 1;
@@ -98,6 +130,7 @@ pub fn search(args: &Args, model: &Model, catalog: &Catalog, archive: &Archive) 
                         address(&page.url)
                     )
                 })?;
+                snapshots.capture(catalog, &page.url, &path, html);
                 if records.insert(path.clone()) {
                     println!("Record: {}", path.display());
                 }

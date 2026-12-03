@@ -12,6 +12,9 @@ use super::{structured, tools::Source};
 use crate::config::validate_http;
 
 pub struct Page {
+    pub generation: Option<u64>,
+    pub http_fallback: bool,
+    browser_refs: BTreeMap<u32, u32>,
     pub url: Url,
     pub base: Url,
     pub title: String,
@@ -37,6 +40,21 @@ pub fn escape(text: &str) -> String {
 
 impl Page {
     pub fn parse(url: Url, html: &str) -> Result<Self> {
+        Self::build(url, html, None)
+    }
+
+    pub fn rendered(url: Url, html: &str, generation: u64) -> Result<Self> {
+        Self::build(url, html, Some(generation))
+    }
+
+    pub fn browser_ref(&self, id: u32) -> Result<u32> {
+        self.browser_refs
+            .get(&id)
+            .copied()
+            .with_context(|| format!("unknown browser element #{id}"))
+    }
+
+    fn build(url: Url, html: &str, generation: Option<u64>) -> Result<Self> {
         let options = ParseOpts {
             tree_builder: TreeBuilderOpts {
                 scripting_enabled: false,
@@ -58,6 +76,9 @@ impl Page {
             .unwrap_or_default();
         // Build from a borrowed document, then move it into the completed page.
         let mut page = Self {
+            generation,
+            http_fallback: false,
+            browser_refs: BTreeMap::new(),
             url,
             base,
             title,
@@ -144,7 +165,8 @@ impl Page {
             page.outline.push_str("Embedded JSON data\n");
             page.capture(fragment.root_element(), 0)?;
         }
-        page.script_shell = scripts && !page.has_content && page.links.is_empty();
+        page.script_shell =
+            (scripts || generation.is_some()) && !page.has_content && page.links.is_empty();
         Ok(page)
     }
 
@@ -207,6 +229,17 @@ impl Page {
         }
         let start = self.archive.len();
         let mut notes = Map::new();
+        if self.generation.is_some()
+            && let Some(reference) = element.attr("data-db-ref").and_then(|s| s.parse().ok())
+        {
+            self.browser_refs.insert(id, reference);
+            if let Some(value) = element.attr("data-db-value") {
+                notes.insert("value".into(), Value::from(value));
+            }
+            if element.attr("data-db-control").is_some() {
+                notes.insert("interactive".into(), Value::Bool(true));
+            }
+        }
         for name in [
             "name",
             "type",
@@ -244,7 +277,10 @@ impl Page {
         let attributes: Vec<_> = element
             .value()
             .attrs()
-            .filter(|(name, _)| name.starts_with("data-") || name.starts_with("on"))
+            .filter(|(name, _)| {
+                (name.starts_with("data-") || name.starts_with("on"))
+                    && !(self.generation.is_some() && name.starts_with("data-db-"))
+            })
             .map(|(name, value)| format!("{name}={}", serde_json::Value::from(value)))
             .collect();
         if !attributes.is_empty() {

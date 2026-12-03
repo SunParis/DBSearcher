@@ -1,4 +1,6 @@
 //! Fetch and navigate catalog representations within one cookie-backed HTTP session.
+mod cookies;
+pub use cookies::SessionCookie;
 mod forms;
 mod page;
 mod structured;
@@ -6,6 +8,7 @@ mod tools;
 pub use tools::PageTools;
 
 use std::time::{Duration, Instant};
+use std::{collections::HashSet, sync::Arc};
 
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{
@@ -14,11 +17,12 @@ use reqwest::{
     header::CONTENT_TYPE,
     redirect::Policy,
 };
-use tracing::debug;
+use tracing::{debug, warn};
 use url::Url;
 
 use crate::{
     agent::Action,
+    browser::Browser,
     config::{Args, validate_http},
     diagnostics::address,
 };
@@ -26,7 +30,11 @@ pub use page::Page;
 
 pub struct Catalog {
     client: Client,
+    cookies: Arc<reqwest_cookie_store::CookieStoreMutex>,
+    browser: Option<Browser>,
     origin: url::Origin,
+    browser_unavailable: bool,
+    http_only_pages: HashSet<Url>,
 }
 
 impl Catalog {
@@ -43,8 +51,9 @@ impl Catalog {
                 attempt.follow()
             }
         });
+        let cookies = Arc::new(reqwest_cookie_store::CookieStoreMutex::default());
         let mut client = Client::builder()
-            .cookie_store(true)
+            .cookie_provider(cookies.clone())
             .redirect(policy)
             .timeout(Duration::from_secs(60))
             .user_agent(concat!("DBSearcher/", env!("CARGO_PKG_VERSION")));
@@ -53,7 +62,11 @@ impl Catalog {
         }
         Ok(Self {
             client: client.build()?,
+            cookies,
+            browser: None,
             origin,
+            browser_unavailable: false,
+            http_only_pages: HashSet::new(),
         })
     }
 
@@ -71,7 +84,74 @@ impl Catalog {
         Ok(response.text().map_err(reqwest::Error::without_url)?)
     }
 
-    pub fn visit(&self, url: &Url) -> Result<Page> {
+    pub fn can_render(&self, url: &Url) -> bool {
+        !self.browser_unavailable && !self.http_only_pages.contains(url)
+    }
+
+    pub fn cookies(&self, url: &Url) -> Result<Vec<serde_json::Value>> {
+        cookies::export(&self.cookies, url)
+    }
+
+    fn rendered(
+        &mut self,
+        args: &Args,
+        url: &Url,
+        action: Option<(&Action, &Page)>,
+    ) -> Result<Page> {
+        if self.browser.is_none() {
+            let cookies = self.cookies(&args.url)?;
+            self.browser = Some(Browser::launch(args, cookies).inspect_err(|error| {
+                self.browser_unavailable |= crate::config::missing_executable(error);
+            })?);
+        }
+        let browser = self
+            .browser
+            .as_mut()
+            .context("browser session unavailable")?;
+        let page = match action {
+            Some((action, page)) => browser.act(action, page, args)?,
+            None => browser.visit(url)?,
+        };
+        cookies::import(&self.cookies, &args.url, browser.cookies()?)?;
+        Ok(page)
+    }
+
+    /// Revisit by GET on failure. A click, form submission or login is never replayed.
+    pub fn browser_step(
+        &mut self,
+        args: &Args,
+        url: &Url,
+        action: Option<(&Action, &Page)>,
+    ) -> Result<Page> {
+        ensure!(
+            self.can_render(url),
+            "Chromium unavailable for this page; use HTTP tools"
+        );
+        match self.rendered(args, url, action) {
+            Ok(page) => Ok(page),
+            Err(error) => {
+                self.http_only_pages.insert(url.clone());
+                self.browser = None;
+                warn!(url = %address(url), reason = %format_args!("{error:#}"), "Chromium failed; falling back to HTTP GET");
+                let mut page = self
+                    .data(url)
+                    .context("HTTP fallback after Chromium failure")?;
+                self.http_only_pages.insert(page.url.clone());
+                page.http_fallback = true;
+                Ok(page)
+            }
+        }
+    }
+
+    pub fn visit(&mut self, url: &Url, args: &Args) -> Result<Page> {
+        if self.browser.is_some() && self.can_render(url) {
+            self.browser_step(args, url, None)
+        } else {
+            self.data(url)
+        }
+    }
+
+    pub fn data(&self, url: &Url) -> Result<Page> {
         self.fetch(Method::GET, url.clone(), &[])
     }
 

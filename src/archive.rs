@@ -1,4 +1,7 @@
 //! Publish each record as one complete directory, including on concurrent runs.
+mod single_file;
+pub use single_file::SingleFile;
+
 use std::{
     fs::{self, File},
     io::ErrorKind,

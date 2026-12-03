@@ -52,9 +52,21 @@ A completed search prints the match and page counts and exits successfully, incl
 
 ## Catalog access
 
-The agent follows same-origin links, submits GET and URL-encoded POST forms and keeps cookies for the run. For a “Load more” control, the model can read its attributes and scripts, open embedded JSON or call a source-declared GET endpoint with the site's cursor. Sites requiring JavaScript execution, custom POST APIs, cross-origin login, MFA or CAPTCHA may yield incomplete results.
+The agent follows same-origin links, submits GET and URL-encoded POST forms and keeps cookies for the run. For a “Load more” control, the model can read its attributes and scripts, open embedded JSON or call a source-declared GET endpoint with the site's cursor. For JavaScript applications the model can open headless Chromium, inspect the rendered list, fill a search field, click a result, scroll or return to the listing. Browser navigation uses one temporary profile for the run.
 
 Some catalogs advertise a search interface through an OpenSearch description. The agent can read a same-origin description and use its GET query template to request HTML or JSON results. A template that returns only an application shell still needs a separate source for the actual records.
+
+DBSearcher starts searches over HTTP. Chromium starts on demand using the `chromium` executable from PATH. Use `--chromium /absolute/path/to/chromium` for a different installation. On a browser failure DBSearcher revisits the current catalog URL with an HTTP GET and the most recently synchronized catalog cookies. A shell with no accessible records is an incomplete branch. Other queued pages still run. The logs identify the failed tool and the fallback.
+
+### Optional SingleFile snapshots
+
+Add `--single-file` to a search run from the repository root. After publishing a record's `content.html` and `metadata.json`, DBSearcher invokes `third_party/single-file-cli-bin/single-file-x86_64-linux` to capture the source URL into `page.html`. Install the Linux x86-64 executable from the SingleFile CLI release in that location and run the command below. The source submodule can stay empty. To run from another directory, supply the absolute binary path with `--single-file=/path/to/single-file`. [SingleFile CLI release](https://github.com/gildas-lormeau/single-file-cli/releases/tag/v2.31.0)
+
+```sh
+chmod +x third_party/single-file-cli-bin/single-file-x86_64-linux
+```
+
+SingleFile reopens the URL with catalog cookies and the configured proxy. Views held only in JavaScript memory may reopen differently. DBSearcher checks the snapshot for the selected record text before publishing it. A failed capture logs a warning and leaves the standard archive available. A missing or non-executable capture tool is skipped for the rest of the run.
 
 The model sees page outlines, requested script excerpts and selected content, including records visible after login. The HTTP client supplies login credentials directly to the form.
 
@@ -75,4 +87,10 @@ cargo build --release --locked
 python3 tests/agent_cases.py --llm-config ./llm.toml
 ```
 
-Both test scripts accept `--binary PATH`. The design notes describe the search loop and archive format. [Architecture](docs/architecture.md)
+The capture integration suite uses a local catalog, a fixture model, system Chromium and the SingleFile executable. It includes a browser process crash, HTTP session recovery, inaccessible listings and failed or incorrect snapshots.
+
+```sh
+python3 -B tests/capture_e2e.py
+```
+
+The test scripts accept `--binary PATH`. The design notes describe the search loop and archive format. [Architecture](docs/architecture.md)

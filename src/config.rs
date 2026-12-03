@@ -11,6 +11,12 @@ pub struct Args {
     /// Show HTTP timing, model attempts, tool results and queue details on stderr.
     #[arg(short, long)]
     pub verbose: bool,
+    /// Chromium executable used for rendered pages.
+    #[arg(long, default_value = "chromium")]
+    pub chromium: PathBuf,
+    /// Add a complete page.html snapshot using the SingleFile executable.
+    #[arg(long, num_args = 0..=1, default_missing_value = "third_party/single-file-cli-bin/single-file-x86_64-linux", value_name = "EXECUTABLE")]
+    pub single_file: Option<PathBuf>,
     /// TOML file containing the [llm] connection settings.
     #[arg(long)]
     pub llm_config: PathBuf,
@@ -73,4 +79,14 @@ pub fn validate_http(url: &Url) -> Result<()> {
         "expected an HTTP(S) URL without embedded credentials"
     );
     Ok(())
+}
+
+/// Spawn failures that will recur with the same executable during this run.
+pub fn missing_executable(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<std::io::Error>().is_some_and(|cause| {
+        matches!(
+            cause.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+        )
+    })
 }

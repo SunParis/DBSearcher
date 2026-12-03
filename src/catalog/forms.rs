@@ -57,9 +57,6 @@ fn disabled(node: ElementRef<'_>) -> bool {
 pub fn submission(page: &Page, action: &Action, args: &Args) -> Result<Submission> {
     let mut overrides = HashMap::new();
     let button = match action {
-        Action::OpenJson { .. } | Action::ReadSource { .. } | Action::GetData { .. } => {
-            bail!("expected a form action")
-        }
         Action::Search { fields, submit } => {
             for field in fields {
                 let node = page.element(field.id)?;
@@ -114,6 +111,7 @@ pub fn submission(page: &Page, action: &Action, args: &Args) -> Result<Submissio
             );
             Some(*submit)
         }
+        _ => bail!("expected a form action"),
     };
     let button = button.map(|id| page.element(id)).transpose()?;
     if let Some(node) = button {

@@ -66,7 +66,7 @@ fn selection(reply: &Value, page: &Page) -> Result<(Decision, Vec<String>)> {
 /// Collect decisions against one immutable set of element IDs before changing pages.
 pub fn inspect(
     model: &Model,
-    catalog: &Catalog,
+    catalog: &mut Catalog,
     args: &Args,
     page: &Page,
     mut input: Value,
@@ -75,6 +75,9 @@ pub fn inspect(
     let mut tools = PageTools::default();
     let mut result = Inspection::default();
     input["sources"] = serde_json::to_value(&page.sources)?;
+    input["can_render"] = json!(catalog.can_render(&page.url));
+    input["http_fallback"] = json!(page.http_fallback);
+    input["rendered"] = json!(page.generation.is_some());
     input["script_shell"] = json!(page.script_shell);
     input["external_script_count"] = json!(page.external_scripts);
     input["feed_url"] = json!(feed);
@@ -128,8 +131,20 @@ pub fn inspect(
             break;
         }
         let Some(action) = decision.action else {
-            if page.script_shell && result.links.is_empty() && result.records.is_empty() {
-                result.blocked = Some("the script shell yielded no accessible catalog data".into());
+            if result.links.is_empty() && result.records.is_empty() {
+                if page.script_shell {
+                    result.blocked =
+                        Some("the script shell yielded no accessible catalog data".into());
+                } else if page.http_fallback
+                    && !decision
+                        .completion_evidence
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|quote| !quote.is_empty() && page.outline.contains(quote))
+                {
+                    result.blocked =
+                        Some("HTTP fallback yielded no evidence of a completed search".into());
+                }
             }
             break;
         };
@@ -142,6 +157,28 @@ pub fn inspect(
         info!("Running tool");
         let started = Instant::now();
         let next = match &action {
+            Action::Render if page.generation.is_none() => catalog
+                .browser_step(args, &page.url, None)
+                .map(|p| (p, None)),
+            Action::Render => Err(anyhow::anyhow!("already rendered; use observe")),
+            Action::Observe
+            | Action::Back
+            | Action::Click { .. }
+            | Action::Fill { .. }
+            | Action::Scroll { .. }
+            | Action::Login { .. }
+                if page.generation.is_some() =>
+            {
+                catalog
+                    .browser_step(args, &page.url, Some((&action, page)))
+                    .map(|p| (p, None))
+            }
+            Action::Observe
+            | Action::Back
+            | Action::Click { .. }
+            | Action::Fill { .. }
+            | Action::Scroll { .. } => Err(anyhow::anyhow!("render this page first")),
+            _ if page.generation.is_some() => Err(anyhow::anyhow!("use a rendered page operation")),
             Action::OpenJson { source, after } => {
                 debug!(source, "Opening JSON from source");
                 tools
@@ -175,7 +212,7 @@ pub fn inspect(
             }
             Action::GetData { endpoint, query } => tools
                 .data_url(page, endpoint, query, feed)
-                .and_then(|(url, feed)| Ok((catalog.visit(&url)?, Some(feed)))),
+                .and_then(|(url, feed)| Ok((catalog.data(&url)?, Some(feed)))),
             Action::Search { .. } | Action::Login { .. } => {
                 catalog.act(&action, page, args).map(|next| (next, None))
             }
@@ -189,6 +226,11 @@ pub fn inspect(
             Err(error) => {
                 let reason = format!("{error:#}");
                 warn!(%reason, elapsed_ms = started.elapsed().as_millis(), "Tool failed");
+                if input["can_render"] == true && !catalog.can_render(&page.url) {
+                    // Both the browser and the recovery GET failed for this branch.
+                    result.blocked = Some(reason);
+                    break;
+                }
                 tools
                     .history
                     .push(json!({"call":action, "result":{"error":reason}}));

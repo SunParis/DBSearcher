@@ -11,6 +11,7 @@ pub struct Decision {
     #[serde(default)]
     pub context: String,
     pub blocked: Option<String>,
+    pub completion_evidence: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -23,6 +24,21 @@ pub struct Link {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
+    Render,
+    Observe,
+    Click {
+        id: u32,
+    },
+    Fill {
+        id: u32,
+        value: String,
+    },
+    Scroll {
+        id: Option<u32>,
+        #[serde(default)]
+        up: bool,
+    },
+    Back,
     OpenJson {
         source: u32,
         after: String,
@@ -53,6 +69,12 @@ impl Action {
     /// Identify the operation without including form values, cursors or script text.
     pub fn name(&self) -> &'static str {
         match self {
+            Self::Render => "render",
+            Self::Observe => "observe",
+            Self::Click { .. } => "click",
+            Self::Fill { .. } => "fill",
+            Self::Scroll { .. } => "scroll",
+            Self::Back => "back",
             Self::OpenJson { .. } => "open_json",
             Self::ReadSource { .. } => "read_source",
             Self::GetData { .. } => "get_data",

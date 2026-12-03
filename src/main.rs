@@ -1,6 +1,7 @@
 //! Command-line entry point for model-guided catalog searches.
 mod agent;
 mod archive;
+mod browser;
 mod catalog;
 mod config;
 mod diagnostics;
@@ -41,6 +42,6 @@ fn run(args: &config::Args) -> Result<agent::Summary> {
         login_available = args.username.is_some(), "Starting catalog search");
     let model = model::Model::open(&args.llm_config)?;
     let archive = archive::Archive::open(&args.output)?;
-    let catalog = catalog::Catalog::new(args)?;
-    agent::search(args, &model, &catalog, &archive)
+    let mut catalog = catalog::Catalog::new(args)?;
+    agent::search(args, &model, &mut catalog, &archive)
 }
