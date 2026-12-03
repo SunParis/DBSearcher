@@ -74,20 +74,24 @@ pub fn inspect(
 ) -> Result<Inspection> {
     let mut tools = PageTools::default();
     let mut result = Inspection::default();
+    let mut feed = feed.cloned();
+    let mut http_fallback = page.http_fallback;
     input["sources"] = serde_json::to_value(&page.sources)?;
     let rendered = page.generation.is_some();
-    let browser_available = catalog.can_render(&page.url);
-    input["can_render"] = json!(!rendered && browser_available);
-    input["http_fallback"] = json!(page.http_fallback);
     input["rendered"] = json!(rendered);
     input["script_shell"] = json!(page.script_shell);
     input["external_script_count"] = json!(page.external_scripts);
-    input["feed_url"] = json!(feed);
     input["available_link_ids"] = json!(page.links.keys().collect::<Vec<_>>());
     let mut invalid_replies = 0;
+    let mut reminded_about_repeat = false;
+    let mut unchanged_requests = 0;
     for turn in 1_u64.. {
         let _decision = info_span!("decision", turn).entered();
+        let browser_available = catalog.can_render(&page.url);
+        input["can_render"] = json!(!rendered && browser_available);
         input["tool_history"] = json!(tools.history);
+        input["http_fallback"] = json!(http_fallback);
+        input["feed_url"] = json!(feed);
         let reply: Value = model.decide("inspection", include_str!("inspect.txt"), &input)?;
         let (decision, html) = match selection(&reply, page) {
             Ok(selection) => selection,
@@ -137,7 +141,7 @@ pub fn inspect(
                 if page.script_shell {
                     result.blocked =
                         Some("the script shell yielded no accessible catalog data".into());
-                } else if page.http_fallback
+                } else if http_fallback
                     && !decision
                         .completion_evidence
                         .as_deref()
@@ -152,9 +156,18 @@ pub fn inspect(
         };
         let _tool = info_span!("tool", name = action.name()).entered();
         if tools.already_called(&action) {
-            warn!("Repeated tool call on this page");
-            result.blocked = Some("the model repeated a tool call on the same observation".into());
-            break;
+            if reminded_about_repeat {
+                result.blocked = Some(
+                    "the model kept repeating tool calls after feedback on the same observation"
+                        .into(),
+                );
+                break;
+            }
+            reminded_about_repeat = true;
+            debug!("Reusing prior tool result and requesting a different action");
+            tools.history.push(json!({"call":action, "result":{"already_called":true,
+                "message":"Use the earlier result in tool_history and choose a different action or finish the branch."}}));
+            continue;
         }
         info!("Running tool");
         let started = Instant::now();
@@ -208,7 +221,7 @@ pub fn inspect(
                 }
             }
             (Action::GetData { endpoint, query }, false) => tools
-                .data_url(page, endpoint, query, feed)
+                .data_url(page, endpoint, query, feed.as_ref())
                 .and_then(|(url, feed)| Ok((catalog.data(&url)?, Some(feed)))),
             (Action::Search { .. } | Action::Login { .. }, false) => {
                 catalog.act(&action, page, args).map(|next| (next, None))
@@ -217,9 +230,32 @@ pub fn inspect(
             (_, false) => Err(anyhow::anyhow!("render this page first")),
         };
         match next {
-            Ok((next_page, feed)) => {
+            Ok((next_page, next_feed)) => {
                 debug!(url = %address(&next_page.url), elapsed_ms = started.elapsed().as_millis(), "Tool returned a page");
-                result.next = Some((action, next_page, decision.context, feed));
+                if !rendered
+                    && (next_page.http_fallback || matches!(action, Action::GetData { .. }))
+                    && next_page.url == page.url
+                    && next_page.document == page.document
+                {
+                    // The same HTTP document still owns these references and its source cache.
+                    unchanged_requests += 1;
+                    if unchanged_requests >= 3 {
+                        result.blocked = Some(
+                            "three navigation attempts returned the same HTTP document".into(),
+                        );
+                        break;
+                    }
+                    http_fallback |= next_page.http_fallback;
+                    if next_feed.is_some() {
+                        feed = next_feed;
+                    }
+                    tools
+                        .history
+                        .push(json!({"call":action, "result":{"unchanged":true}, "context":decision.context}));
+                    debug!("Continuing inspection of unchanged HTTP document");
+                    continue;
+                }
+                result.next = Some((action, next_page, decision.context, next_feed));
                 break;
             }
             Err(error) => {

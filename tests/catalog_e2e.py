@@ -57,7 +57,7 @@ class Handler(BaseHTTPRequestHandler):
                            'href="/search.xml"></head><body><nav>Sign in</nav><main></main>'
                            '<script src="https://assets.example.test/app.js"></script></body>')
         elif target.path == "/search.xml":
-            self.send_body('<OpenSearchDescription><Url type="application/json" '
+            self.send_body('<OpenSearchDescription><Url rel="self" template="/directory"/><Url type="application/json" '
                            f'template="http://127.0.0.1:{self.server.server_port}/lookup?terms={{searchTerms}}"/>'
                            '</OpenSearchDescription>',
                            content_type="application/opensearchdescription+xml")
@@ -103,6 +103,12 @@ class Handler(BaseHTTPRequestHandler):
             assert "max_tokens" not in payload and "max_completion_tokens" not in payload
             assert payload["reasoning_effort"] == "medium"
             assert self.headers["Authorization"] == "Bearer fixture-api-key"
+            if self.server.reject_format and "response_format" in payload:
+                self.server.format_rejections += 1
+                self.send_body('{"error":{"param":"response_format","message":"Unsupported parameter"}}', 400)
+                return
+            if not self.server.reject_format:
+                assert payload["response_format"] == {"type": "json_object"}
             if self.server.failures < 10:
                 self.server.failures += 1
                 self.send_body("Fixture model is busy", 503, headers={"Retry-After": "0"})
@@ -133,12 +139,23 @@ def decide(data):
     path = urlsplit(data["url"]).path
     if path == "/directory":
         assert data["external_script_count"] == 1
-        if data["tool_history"]:
-            assert '/lookup?terms={searchTerms}' in data["tool_history"][-1]["result"]["text"]
-            result["action"] = {"type": "get_data", "endpoint": "/lookup", "query": {"terms": "Wetlands & rivers"}}
-        else:
+        history = data["tool_history"]
+        if not history:
             source = next(k for k, v in data["sources"].items() if v["label"] == "OpenSearch description")
-            result["action"] = {"type": "read_source", "source": int(source)}
+            result["action"] = {"type": "read_source", "source": int(source), "find": "absent term"}
+        elif len(history) == 1:
+            assert history[0]["result"]["matched"] is False
+            assert '/lookup?terms={searchTerms}' in history[0]["result"]["text"] and data["can_render"]
+            result["action"] = {"type": "render"}
+        elif len(history) == 2:
+            assert data["http_fallback"] and not data["can_render"] and history[-1]["result"]["unchanged"]
+            result["action"] = {"type": "get_data", "endpoint": "/directory"}
+        elif len(history) == 3:
+            assert history[-1]["result"]["unchanged"] and data["feed_url"].endswith("/directory")
+            result["action"] = history[-1]["call"]
+        else:
+            assert history[-1]["result"]["already_called"]
+            result["action"] = {"type": "get_data", "endpoint": "/lookup", "query": {"terms": "Wetlands & rivers"}}
     elif path == "/lookup":
         result["links"] = [{"id": ref("a .*?/report/marsh"), "context": "Wetlands report"}]
     elif data.get("script_shell"):
@@ -176,6 +193,8 @@ def decide(data):
 def catalog():
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         server.failures = 0
+        server.reject_format = False
+        server.format_rejections = 0
         server.errors = []
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -239,14 +258,22 @@ def main():
         print("Verified both complete records and both timestamp types.")
         if not args.llm_config:
             discovery_output = Path(temp) / "discovery"
+            server.reject_format = True
+            browser = Path(temp) / "failing-chromium"
+            browser.write_text("#!/bin/sh\nexit 1\n")
+            browser.chmod(0o755)
             discovery = [args.binary.resolve(), "--llm-config", config, "--url", base + "/directory",
-                         "--query", QUERY, "--output", discovery_output]
+                         "--query", QUERY, "--output", discovery_output, "--chromium", browser]
             found = subprocess.run([*discovery, "--verbose"], env=env, capture_output=True, text=True)
             assert found.returncode == 0 and "Records matched: 1" in found.stdout, found.stderr
             assert (discovery_output / "Marsh Census" / "content.html").is_file()
             assert "requesting correction" not in found.stderr
             assert 'kind="source"' in found.stderr and "content=<OpenSearchDescription>" in found.stderr
-            print("Verified narrated decisions and an OpenSearch query from an application shell.")
+            assert server.format_rejections == 1 and "Model endpoint declined JSON mode" in found.stderr
+            assert "Control returned to an examined page" not in found.stderr and "Tool failed" not in found.stderr
+            assert found.stderr.count("Chromium failed; falling back") == 1
+            server.reject_format = False
+            print("Verified JSON mode negotiation, source search misses and recovery on an unchanged HTTP shell.")
             for path, expected in [("/shell", set()), ("/partial", {"Marsh Census"})]:
                 branch_output = Path(temp) / path[1:]
                 branch = [args.binary.resolve(), "--llm-config", config, "--url", base + path,

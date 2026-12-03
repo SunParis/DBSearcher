@@ -29,15 +29,21 @@ pub fn capture(kind: &str, url: &Url, content: &str) {
 /// Read error bodies only when the caller has enabled payload logging.
 pub fn log_error_body(response: Response) {
     if tracing::enabled!(Level::DEBUG) {
-        let url = address(response.url());
-        let status = response.status().as_u16();
-        match response.bytes() {
-            Ok(body) => {
-                debug!(%url, status, body = %String::from_utf8_lossy(&body), "HTTP error response")
-            }
-            Err(error) => {
-                debug!(%url, status, reason = %error.without_url(), "Could not read HTTP error response")
-            }
+        read_error_body(response);
+    }
+}
+
+pub fn read_error_body(response: Response) -> Option<String> {
+    let url = address(response.url());
+    let status = response.status().as_u16();
+    match response.text() {
+        Ok(body) => {
+            debug!(%url, status, %body, "HTTP error response");
+            Some(body)
+        }
+        Err(error) => {
+            debug!(%url, status, reason = %error.without_url(), "Could not read HTTP error response");
+            None
         }
     }
 }

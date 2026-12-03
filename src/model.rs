@@ -1,5 +1,6 @@
 //! OpenAI-compatible Chat Completions transport and retry policy.
 use std::{
+    cell::Cell,
     fs,
     path::Path,
     thread,
@@ -15,7 +16,7 @@ use url::Url;
 
 use crate::{
     config::validate_http,
-    diagnostics::{address, log_error_body},
+    diagnostics::{address, log_error_body, read_error_body},
 };
 
 const RETRIES: u32 = 10;
@@ -37,6 +38,7 @@ struct Settings {
 pub struct Model {
     client: Client,
     settings: Settings,
+    json_object: Cell<bool>,
 }
 
 impl Model {
@@ -71,6 +73,7 @@ impl Model {
         Ok(Self {
             client,
             settings: llm,
+            json_object: Cell::new(true),
         })
     }
 
@@ -92,6 +95,7 @@ impl Model {
             Err(error) => {
                 warn!(
                     kind = ?error.classify(),
+                    reason = (!error.is_data()).then(|| error.to_string()),
                     line = error.line(),
                     column = error.column(),
                     "Model reply failed JSON validation; requesting correction"
@@ -105,7 +109,7 @@ impl Model {
     }
 
     fn completion(&self, messages: &[Value]) -> Result<String> {
-        let bytes = self.request(&json!({
+        let bytes = self.request(json!({
             "model": self.settings.model_name, "reasoning_effort": self.settings.effort,
             "messages": messages
         }))?;
@@ -118,7 +122,10 @@ impl Model {
         Ok(content.to_owned())
     }
 
-    fn request(&self, body: &Value) -> Result<Vec<u8>> {
+    fn request(&self, mut body: Value) -> Result<Vec<u8>> {
+        if self.json_object.get() {
+            body["response_format"] = json!({"type":"json_object"});
+        }
         let mut retry = 0_u32;
         loop {
             let start = Instant::now();
@@ -127,7 +134,7 @@ impl Model {
                 .client
                 .post(self.settings.url.clone())
                 .bearer_auth(&self.settings.api_key)
-                .json(body)
+                .json(&body)
                 .send();
             let mut delay = Duration::from_secs(1 << retry.min(4));
             let problem = match result {
@@ -154,7 +161,21 @@ impl Model {
                     {
                         delay = Duration::from_secs(seconds);
                     }
-                    log_error_body(resp);
+                    if self.json_object.get() && matches!(status.as_u16(), 400 | 422) {
+                        if read_error_body(resp)
+                            .as_deref()
+                            .is_some_and(rejects_json_format)
+                        {
+                            self.json_object.set(false);
+                            if let Some(object) = body.as_object_mut() {
+                                object.remove("response_format");
+                            }
+                            info!("Model endpoint declined JSON mode; using text replies");
+                            continue;
+                        }
+                    } else {
+                        log_error_body(resp);
+                    }
                     if !transient(status) {
                         bail!(
                             "model endpoint returned HTTP {status}; check the endpoint, key, model and effort"
@@ -175,6 +196,36 @@ impl Model {
             thread::sleep(delay);
         }
     }
+}
+
+/// Only negotiate the optional format when the endpoint identifies it in a client error.
+fn rejects_json_format(body: &str) -> bool {
+    let parsed = serde_json::from_str::<Value>(body).ok();
+    let message = match parsed.as_ref() {
+        Some(payload) => {
+            let error = payload.get("error").unwrap_or(payload);
+            if error["param"].as_str() == Some("response_format") {
+                return true;
+            }
+            if error["detail"].as_array().is_some_and(|details| {
+                details.iter().any(|detail| {
+                    detail["loc"]
+                        .as_array()
+                        .is_some_and(|path| path.iter().any(|key| key == "response_format"))
+                })
+            }) {
+                return true;
+            }
+            error["message"]
+                .as_str()
+                .or_else(|| error["detail"].as_str())
+                .or_else(|| error.as_str())
+                .unwrap_or("")
+        }
+        None => body,
+    };
+    let message = message.to_ascii_lowercase();
+    message.contains("response_format") || message.contains("json_object")
 }
 
 /// Some providers prepend a sentence to the requested decision. Parse the entire
@@ -207,6 +258,20 @@ fn transient(status: StatusCode) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_format_errors_trigger_negotiation() {
+        for error in [
+            r#"{"error":{"param":"response_format"}}"#,
+            r#"{"detail":[{"loc":["body","response_format"],"type":"extra_forbidden"}]}"#,
+            "Unsupported format: json_object",
+        ] {
+            assert!(rejects_json_format(error));
+        }
+        assert!(!rejects_json_format(
+            r#"{"error":{"message":"invalid model"},"input":{"response_format":"json_object"}}"#
+        ));
+    }
 
     #[test]
     fn accepts_narration_before_one_complete_decision() {

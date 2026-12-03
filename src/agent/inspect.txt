@@ -16,7 +16,7 @@ On HTTP pages (rendered is false), choose among these actions.
 Submit a search form with all desired field values. A field can identify the form when submit is null. Checkbox and radio values are the strings "true" and "false".
 
 {"type":"read_source","source":2,"find":null,"offset":0}
-Read a numbered control or script from sources. Results appear in tool_history on this page. Use find for literal text and next_offset to continue a long excerpt.
+Read a numbered control or script from sources. Use find for literal text and next_offset to continue a long excerpt. When matched is false, the term was absent from the remaining source. The returned text starts at the requested offset. Use that excerpt to choose a different term, source or action.
 
 {"type":"open_json","source":2,"after":"const entries ="}
 Open the full JSON array or object following the exact marker in the source. Its records become selectable elements on a new page.
@@ -30,4 +30,4 @@ Request {"type":"render"} only when can_render is true and there is a specific r
 
 On rendered pages (rendered is true), use {"type":"observe"} to read again after loading, {"type":"click","id":5} to activate a control, {"type":"fill","id":3,"value":"search terms"} to edit a field, {"type":"scroll","id":null,"up":false} to scroll a container or the page, or {"type":"back"} to return to the previous page. Preserve active filters, ordering and visited detail titles in context.
 
-After a browser failure, use the new HTTP outline and its references. If http_fallback is true and the branch is complete with no qualifying records or links, include completion_evidence with a short exact quote from the listing supporting that conclusion. If only navigation or a sign-in screen is accessible after trying the available tools, describe what prevented the search in blocked.
+When a tool returns unchanged, the current HTTP document and references still apply. Use the existing tool_history to choose a different action or finish the branch. If http_fallback is true and the branch is complete with no qualifying records or links, include completion_evidence with a short exact quote from the listing supporting that conclusion. If only navigation or a sign-in screen is accessible after trying the available tools, describe what prevented the search in blocked.

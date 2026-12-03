@@ -80,7 +80,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         path = target.path
-        if path == "/mixed":
+        if path.startswith("/walk/"):
+            step = int(path.split("/")[-1])
+            self.respond(f'<p>Level {step}</p><a href="/walk/{step + 1}">Next level</a>')
+        elif path == "/mixed":
             self.respond('<a href="/views#/list">Client catalog</a><a href="/feed">JSON records</a>')
         elif path == "/views":
             self.respond("""<main></main><script>
@@ -155,7 +158,21 @@ class Handler(BaseHTTPRequestHandler):
         def ref(tag):
             return int(re.search(r"#(\d+) " + tag + r"\b", outline)[1])
 
-        if path == "/inline":
+        if path.startswith("/walk/"):
+            if not data["rendered"]:
+                result["action"] = {"type": "render"}
+            elif self.server.mode == "stalled":
+                result["action"] = {"type": "observe"}
+            elif path.endswith("/3") or data["context"] == "Return to the first page":
+                if path.endswith("/0"):
+                    result["records"] = [{"title": "Level 0", "content": [ref("p")], "categories": [],
+                                          "timestamps": [], "evidence": "Returned to the first page"}]
+                else:
+                    result["action"] = {"type": "back"}
+                    result["context"] = "Return to the first page"
+            else:
+                result["action"] = {"type": "click", "id": ref("a")}
+        elif path == "/inline":
             result["records"] = [{"title": title, "content": [int(i)], "timestamps": [], "categories": [],
                                   "evidence": title} for i, title in re.findall(r"#(\d+) article\n\s+(\w+ record)", outline)]
             assert len(result["records"]) == 2
@@ -269,6 +286,14 @@ def browsing(binary, root, chromium, single_file):
             print("PASS HTTP, Chromium and SingleFile through an HTTP proxy", flush=True)
 
             inline_snapshots(binary, root, model, base + "/inline")
+            output = root / "backtrack"
+            result = run(binary, model, base + "/walk/0", output, "--chromium", chromium)
+            assert result.returncode == 0 and (output / "Level 0" / "content.html").is_file(), result.stderr
+            assert " WARN " not in result.stderr
+            server.mode = "stalled"
+            result = run(binary, model, base + "/walk/0", root / "stalled", "--chromium", chromium)
+            assert result.returncode != 0 and "same page state three times" in result.stderr, result.stderr
+            print("PASS backtracking through three visited pages and detection of a stalled control", flush=True)
         finally:
             server.shutdown()
             thread.join()

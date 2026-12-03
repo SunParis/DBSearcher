@@ -21,7 +21,7 @@ The four flags above are required. The starting URL can be a listing, form, deta
 - For form login, set `DBSEARCHER_USERNAME` and `DBSEARCHER_PASSWORD` or pass `--username` and `--password` together.
 - The model service must support OpenAI-compatible Chat Completions, `reasoning_effort` and JSON text replies. A bare host uses `/v1/chat/completions`. A base path gains `/chat/completions`. A full endpoint is also accepted.
 - A model request gets an initial attempt and up to **10 retries** for connection or transfer failures, HTTP 408, 429 or 5xx. Backoff grows from one to sixteen seconds unless the service supplies a numeric `Retry-After`. The client sets no output token limit.
-- The agent accepts a short explanation before a single JSON decision. An incomplete or ambiguous decision triggers a correction request.
+- The client requests JSON object mode for planning and inspection. If the endpoint rejects the format parameter, the client uses text replies for the rest of the run. It accepts a short explanation before a single JSON decision. An incomplete or ambiguous decision triggers a correction request.
 
 ## Diagnostics
 

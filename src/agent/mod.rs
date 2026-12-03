@@ -2,7 +2,7 @@
 mod inspect;
 mod protocol;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use anyhow::{Context, Result, ensure};
 use chrono::Local;
@@ -47,7 +47,7 @@ pub fn search(
     info!(limit = ?plan.limit, "Search plan ready");
     let mut pending = VecDeque::from([(args.url.clone(), String::new(), false)]);
     let mut scheduled = HashSet::from([args.url.clone()]);
-    let mut seen_states = HashSet::new();
+    let mut seen_states = HashMap::new();
     let mut records = HashSet::new();
     let mut snapshots = SingleFile::new(args);
     let mut pages = 0;
@@ -63,33 +63,39 @@ pub fn search(
                 continue;
             }
         };
-        let mut previous_action = None;
+        let mut previous_action: Option<Action> = None;
         let mut feed = None;
-        let mut repeated = 0;
+        let mut previous_state = 0;
+        let mut revisits = HashMap::new();
         loop {
             let state = (
                 page.generation.is_some(),
                 page.url.clone(),
                 Sha256::digest(page.outline.as_bytes()),
             );
-            let fresh = seen_states.insert(state);
+            let next_id = seen_states.len();
+            let state_id = *seen_states.entry(state).or_insert(next_id);
+            let fresh = state_id == next_id;
             if !fresh && previous_action.is_none() {
                 debug!(url = %address(&page.url), "Skipping previously inspected page");
                 break;
             }
             if fresh {
-                repeated = 0;
-            } else {
-                repeated += 1;
-                warn!(url = %address(&page.url), repeated, "Control returned to an examined page");
-                let problem = if matches!(previous_action, Some(Action::Login { .. }))
-                    && !page.http_fallback
-                {
+                revisits.clear();
+            } else if let Some(action) = &previous_action {
+                // Backtracking through several known pages is progress. Replaying one transition is a cycle.
+                let transition = (previous_state, action.name(), state_id);
+                let count = revisits.entry(transition).or_insert(0);
+                *count += 1;
+                debug!(url = %address(&page.url), visits = *count, "Revisited page state");
+                let problem = if matches!(action, Action::Login { .. }) && !page.http_fallback {
                     Some(
                         "sign-in returned to an already examined page; check the catalog credentials",
                     )
-                } else if repeated > 2 {
-                    Some("catalog controls repeatedly returned to an already examined page state")
+                } else if *count >= 3 {
+                    Some(
+                        "the same catalog action returned to the same page state three times without finding a new state",
+                    )
                 } else {
                     None
                 };
@@ -99,6 +105,7 @@ pub fn search(
                     break;
                 }
             }
+            previous_state = state_id;
             scheduled.insert(page.url.clone());
             pages += 1;
             let _page = info_span!("page", id = pages, url = %address(&page.url)).entered();

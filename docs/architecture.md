@@ -24,6 +24,8 @@ At startup the catalog checks whether the configured Chromium executable is avai
 
 A browser failure retires the session and retries the current URL with an HTTP GET and the last synchronized cookies. That URL stays on HTTP for the run. Other URLs can start a fresh session unless the Chromium executable is missing or lacks execute permission. An HTTP fallback that selects no records or links needs a quote from the listing to complete the branch.
 
+When recovery or a data request returns the same URL and HTTP document, inspection continues with the previous tool history and cached sources. A source search miss returns an excerpt starting at the requested offset. A duplicate call gives the model a chance to choose a different operation. Across observations, the loop tracks the operation and its starting and ending states to distinguish backtracking from a cycle.
+
 ## Archive publication
 
 Each selectable element has a range in the page's static HTML buffer. Extracting a parent includes its descendants, so nested selections appear once. JSON objects use the same selection mechanism through an HTML representation of their fields.

@@ -103,10 +103,9 @@ impl PageTools {
             .map(|(i, _)| i)
             .unwrap_or(text.len());
         let tail = &text[start..];
-        let (start, tail) = if let Some(needle) = find.filter(|s| !s.is_empty()) {
-            let index = tail
-                .find(needle)
-                .context("text not found; try a different term or omit find")?;
+        let find = find.filter(|s| !s.is_empty());
+        let index = find.and_then(|needle| tail.find(needle));
+        let (start, tail) = if let Some(index) = index {
             // Include surrounding code when a match is inside a minified bundle.
             let prefix = &tail[..index];
             let before = prefix
@@ -126,7 +125,11 @@ impl PageTools {
             .unwrap_or(tail.len());
         let excerpt = &tail[..end];
         let next_offset = (end < tail.len()).then(|| start + excerpt.chars().count());
-        Ok(json!({"text":excerpt, "start":start, "next_offset":next_offset}))
+        let mut result = json!({"text":excerpt, "start":start, "next_offset":next_offset});
+        if find.is_some() {
+            result["matched"] = json!(index.is_some());
+        }
+        Ok(result)
     }
 
     pub fn data_url(
