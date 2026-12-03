@@ -87,7 +87,7 @@ The end-to-end fixture exercises HTTP login, model retries, pagination and archi
 python3 -B tests/agent_cases.py --llm-config ./llm.toml
 ```
 
-The capture suite uses local catalogs, a fixture model, Chromium and the SingleFile executable. It checks browser crashes and HTTP recovery, mixed HTTP and browser links, fragment navigation and snapshot reuse.
+The capture suite uses local catalogs, a fixture model, Chromium and the SingleFile executable. It checks browser crashes and HTTP recovery, mixed HTTP and browser links, fragment navigation and snapshot reuse. A proxy-only catalog verifies that HTTP requests, rendered navigation and SingleFile captures can all reach the same catalog through the configured proxy.
 
 ```sh
 python3 -B tests/capture_e2e.py

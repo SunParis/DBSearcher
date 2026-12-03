@@ -41,7 +41,7 @@ impl Browser {
     }
 
     pub fn launch(args: &Args) -> Result<Self> {
-        let tab = Tab::launch(&args.chromium, args.url.origin(), args.proxy.as_ref())?;
+        let tab = Tab::launch(&args.chromium, args.url.origin(), args.browser_proxy())?;
         Ok(Self {
             tab,
             origin: args.url.origin().ascii_serialization(),

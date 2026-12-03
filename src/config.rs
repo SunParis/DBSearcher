@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use anyhow::{Result, ensure};
 use clap::Parser;
-use url::Url;
+use url::{Position, Url};
 
 const SINGLE_FILE_EXECUTABLE: &str = "third_party/single-file-cli-bin/single-file-x86_64-linux";
 
@@ -53,6 +53,11 @@ pub struct Args {
 }
 
 impl Args {
+    /// Chromium's proxy switch takes a scheme and authority. A URL path, even "/", is invalid.
+    pub fn browser_proxy(&self) -> Option<&str> {
+        self.proxy.as_ref().map(|url| &url[..Position::BeforePath])
+    }
+
     pub fn validate(&self) -> Result<()> {
         validate_http(&self.url)?;
         ensure!(!self.query.trim().is_empty(), "the search query is empty");
@@ -91,4 +96,34 @@ pub fn missing_executable(error: &anyhow::Error) -> bool {
             std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_proxy_preserves_the_scheme_host_and_port() {
+        for (input, expected) in [
+            ("http://127.0.0.1:7890", "http://127.0.0.1:7890"),
+            ("https://proxy.example/", "https://proxy.example"),
+            ("socks5://[::1]:1080/", "socks5://[::1]:1080"),
+        ] {
+            let args = Args::parse_from([
+                "dbsearcher",
+                "--llm-config",
+                "model.toml",
+                "--url",
+                "https://catalog.example",
+                "--query",
+                "books",
+                "--output",
+                "records",
+                "--proxy",
+                input,
+            ]);
+            args.validate().unwrap();
+            assert_eq!(args.browser_proxy(), Some(expected));
+        }
+    }
 }

@@ -75,8 +75,8 @@ impl<'a> SingleFile<'a> {
             cmd.arg("--browser-executable-path")
                 .arg(&self.args.chromium);
         }
-        if let Some(proxy) = &self.args.proxy {
-            cmd.arg("--http-proxy-server").arg(proxy.as_str());
+        if let Some(proxy) = self.args.browser_proxy() {
+            cmd.arg("--http-proxy-server").arg(proxy);
         }
         let cookies = catalog.cookies(url)?;
         let cookie_file = if cookies.is_empty() {

@@ -32,7 +32,7 @@ pub struct Tab {
 }
 
 impl Tab {
-    pub fn launch(executable: &Path, origin: Origin, proxy: Option<&Url>) -> Result<Self> {
+    pub fn launch(executable: &Path, origin: Origin, proxy: Option<&str>) -> Result<Self> {
         let profile = tempfile::tempdir()?;
         let mut command = Command::new(executable);
         command

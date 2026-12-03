@@ -69,8 +69,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body.encode())
 
+    def do_CONNECT(self):
+        # The proxy fixture serves HTTP only, including when Chromium checks background services.
+        self.send_response(502)
+        self.end_headers()
+
     def do_GET(self):
-        path = urlsplit(self.path).path
+        target = urlsplit(self.path)
+        if target.hostname and target.hostname != "catalog.invalid":
+            self.send_error(404)
+            return
+        path = target.path
         if path == "/mixed":
             self.respond('<a href="/views#/list">Client catalog</a><a href="/feed">JSON records</a>')
         elif path == "/views":
@@ -120,6 +129,10 @@ class Handler(BaseHTTPRequestHandler):
             self.respond("")
 
     def do_POST(self):
+        if self.path != "/v1/chat/completions":
+            self.send_response(404)
+            self.end_headers()
+            return
         try:
             messages = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"]
             data = json.loads(messages[1]["content"])
@@ -206,7 +219,7 @@ def inline_snapshots(binary, root, model, url):
     print("PASS archive and snapshot respect the record limit", flush=True)
 
 
-def browsing(binary, root, chromium):
+def browsing(binary, root, chromium, single_file):
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -243,6 +256,16 @@ def browsing(binary, root, chromium):
             assert (output / "Feed report" / "content.html").exists()
             print("PASS mixed HTTP and browser queue, fragment routes and cookie handoff", flush=True)
 
+            # Only the fixture proxy can serve this host. A loopback catalog would bypass Chromium's proxy.
+            output = root / "proxied"
+            result = run(binary, model, "http://catalog.invalid/app", output, "--proxy", base,
+                         "--chromium", chromium, "--single-file", single_file)
+            assert result.returncode == 0 and not server.errors, (server.errors, result.stderr)
+            assert "Chromium failed" not in result.stderr, result.stderr
+            for filename in ("content.html", "page.html"):
+                assert "Eighteen reeds" in (output / "Rendered report" / filename).read_text()
+            print("PASS HTTP, Chromium and SingleFile through an HTTP proxy", flush=True)
+
             inline_snapshots(binary, root, model, base + "/inline")
         finally:
             server.shutdown()
@@ -259,4 +282,4 @@ if __name__ == "__main__":
         chrome = shutil.which(options.chromium)
         assert chrome, "Chromium is required for this integration test"
         archives(options.binary.resolve(), Path(temp), chrome, options.single_file.resolve())
-        browsing(options.binary.resolve(), Path(temp), chrome)
+        browsing(options.binary.resolve(), Path(temp), chrome, options.single_file.resolve())
