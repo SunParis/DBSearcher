@@ -22,11 +22,10 @@ def config(root, url):
     return path
 
 
-def run(binary, config, url, output, *options):
-    result = subprocess.run([binary, "--llm-config", config, "--url", url, "--output", output,
-                             "--query", QUERY, *options], capture_output=True, text=True, timeout=180,
-                            env=dict(os.environ, DBSEARCHER_USERNAME=USER, DBSEARCHER_PASSWORD=PASSWORD))
-    return result
+def run(binary, config, url, output, *options, query=QUERY):
+    return subprocess.run([binary, "--llm-config", config, "--url", url, "--output", output,
+                           "--query", query, *options], capture_output=True, text=True, timeout=180,
+                          env=dict(os.environ, DBSEARCHER_USERNAME=USER, DBSEARCHER_PASSWORD=PASSWORD))
 
 
 def archives(binary, root, chromium, single_file):
@@ -62,15 +61,41 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def respond(self, body, mime="text/html"):
+    def respond(self, body, mime="text/html", cookies=()):
         self.send_response(200)
         self.send_header("Content-Type", mime)
+        for cookie in cookies:
+            self.send_header("Set-Cookie", cookie)
         self.end_headers()
         self.wfile.write(body.encode())
 
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == "/":
+        if path == "/mixed":
+            self.respond('<a href="/views#/list">Client catalog</a><a href="/feed">JSON records</a>')
+        elif path == "/views":
+            self.respond("""<main></main><script>
+                function render() {
+                    const main = document.querySelector("main");
+                    if (location.hash === "#/list") {
+                        document.cookie = "old=remove; Path=/";
+                        sessionStorage.setItem("catalog","open");
+                        main.innerHTML = '<a href="#/one">First detail</a><a href="#/two">Second detail</a>';
+                    } else if (["#/one", "#/two"].includes(location.hash) &&
+                               document.cookie.includes("new=active") && !document.cookie.includes("old=") &&
+                               sessionStorage.getItem("catalog") === "open") {
+                        main.innerHTML = "<article>Detail " + location.hash.slice(2) + "</article>";
+                    }
+                }
+                render();
+                window.addEventListener("hashchange",render);
+            </script>""")
+        elif path == "/feed":
+            self.respond('{"title":"Feed report"}', "application/json",
+                         ("old=; Path=/; Max-Age=0", "new=active; Path=/"))
+        elif path == "/inline":
+            self.respond("<article>First record</article><article>Second record</article>")
+        elif path == "/":
             self.respond('<a href="/app">Report app</a><a href="/other">Other report</a>')
         elif path == "/app":
             if self.server.mode == "crash" and "reader=active" in self.headers.get("Cookie", ""):
@@ -107,7 +132,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def decide(self, data):
         if "outline" not in data:
-            return {"criteria": QUERY, "limit": None}
+            return {"criteria": data["query"], "limit": 1 if data["query"] == "Save one record" else None}
+        if data["rendered"]:
+            assert not data["can_render"]
         path = urlsplit(data["url"]).path
         outline = data["outline"]
         result = {"records": [], "links": [], "action": None, "blocked": None}
@@ -115,10 +142,21 @@ class Handler(BaseHTTPRequestHandler):
         def ref(tag):
             return int(re.search(r"#(\d+) " + tag + r"\b", outline)[1])
 
-        if path == "/":
+        if path == "/inline":
+            result["records"] = [{"title": title, "content": [int(i)], "timestamps": [], "categories": [],
+                                  "evidence": title} for i, title in re.findall(r"#(\d+) article\n\s+(\w+ record)", outline)]
+            assert len(result["records"]) == 2
+        elif path == "/views" and not data["rendered"]:
+            assert urlsplit(data["url"]).fragment == "/list"
+            result["action"] = {"type": "render"}
+        elif path == "/feed":
+            assert not data["rendered"] and "Feed report" in outline
+            result["records"] = [{"title": "Feed report", "content": [ref("article")], "timestamps": [],
+                                  "categories": [], "evidence": "Feed report"}]
+        elif path in ("/", "/mixed") or (path == "/views" and ' a ' in outline):
             result["links"] = [{"id": int(i), "context": "Report"} for i in re.findall(r"#(\d+) a ", outline)]
         elif " article" in outline:
-            title = next(t for t in ("Recovered report", "Rendered report", "Other report") if t in outline)
+            title = next(t for t in ("Recovered report", "Rendered report", "Other report", "Detail one", "Detail two") if t in outline)
             result["records"] = [{"title": title, "content": [ref("article")], "timestamps": [],
                                   "categories": [], "evidence": title}]
         elif not data["rendered"]:
@@ -136,6 +174,36 @@ class Handler(BaseHTTPRequestHandler):
         else:
             result["action"] = {"type": "fill", "id": ref("input"), "value": "Wetlands"}
         return result
+
+
+def inline_snapshots(binary, root, model, url):
+    output = root / "inline-output"
+    calls = root / "snapshot-calls"
+    program = root / "inline-capture"
+    for title in ("First record", "Second record"):
+        program.write_text(f'#!/bin/sh\necho run >> {shlex.quote(str(calls))}\n'
+                           f'echo "<article>{title}</article>"\n')
+        program.chmod(0o755)
+        result = run(binary, model, url, output, "--single-file", program)
+        assert result.returncode == 0, result.stderr
+        assert title in (output / title / "page.html").read_text()
+        if title == "First record":
+            assert not (output / "Second record" / "page.html").exists()
+            assert (output / "Second record" / "content.html").exists()
+
+    result = run(binary, model, url, output, "--single-file", program)
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text().splitlines() == ["run", "run"]
+    assert "First record" in (output / "First record" / "page.html").read_text()
+    print("PASS shared capture with per-record validation and retry", flush=True)
+
+    limited = root / "limited-output"
+    program.write_text('#!/bin/sh\necho "<article>First record</article>"\n')
+    result = run(binary, model, url, limited, "--single-file", program, query="Save one record")
+    assert result.returncode == 0 and "Records matched: 1" in result.stdout, result.stderr
+    assert (limited / "First record" / "page.html").is_file()
+    assert not (limited / "Second record").exists()
+    print("PASS archive and snapshot respect the record limit", flush=True)
 
 
 def browsing(binary, root, chromium):
@@ -159,11 +227,23 @@ def browsing(binary, root, chromium):
                 assert (output / "Other report" / "metadata.json").is_file(), result.stderr
                 if mode == "missing":
                     assert result.returncode != 0 and "search incomplete" in result.stderr, result.stderr
+                    assert "Chromium unavailable; using HTTP catalog tools" in result.stderr
+                    assert 'tool{name="render"}' not in result.stderr
                 else:
                     title = "Recovered report" if mode == "crash" else "Rendered report"
                     assert result.returncode == 0 and (output / title / "content.html").is_file(), result.stderr
-                assert result.stderr.count("Chromium failed; falling back") == int(mode != "render"), result.stderr
+                assert result.stderr.count("Chromium failed; falling back") == int(mode == "crash"), result.stderr
                 print(f"PASS Chromium {mode}", flush=True)
+            output = root / "mixed"
+            result = run(binary, model, base + "/mixed", output, "--chromium", chromium)
+            assert result.returncode == 0 and not server.errors, (server.errors, result.stderr)
+            for name in ("one", "two"):
+                record = json.loads((output / f"Detail {name}" / "metadata.json").read_text())
+                assert record["source_url"] == base + "/views#/" + name
+            assert (output / "Feed report" / "content.html").exists()
+            print("PASS mixed HTTP and browser queue, fragment routes and cookie handoff", flush=True)
+
+            inline_snapshots(binary, root, model, base + "/inline")
         finally:
             server.shutdown()
             thread.join()

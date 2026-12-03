@@ -19,6 +19,24 @@ pub fn export(store: &CookieStoreMutex, url: &Url) -> Result<Vec<Value>> {
     }).collect())
 }
 
+/// Replay HTTP changes when returning to a live browser. Expired entries remove cookies.
+pub fn changes(before: Vec<Value>, after: Vec<Value>) -> Vec<Value> {
+    let mut changes = Vec::new();
+    for old in &before {
+        if !after.iter().any(|new| {
+            ["name", "domain", "path"]
+                .iter()
+                .all(|&key| old[key] == new[key])
+        }) {
+            let mut expired = old.clone();
+            expired["expires"] = json!(1);
+            changes.push(expired);
+        }
+    }
+    changes.extend(after.into_iter().filter(|cookie| !before.contains(cookie)));
+    changes
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionCookie {

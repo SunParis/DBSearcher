@@ -44,6 +44,7 @@ books/
   It's Only the Himalayas/
     content.html
     metadata.json
+    page.html       # Optional SingleFile snapshot
 ```
 
 Open `content.html` for the selected text, links and tables. The static archive omits scripts and external assets. `metadata.json` contains the original title, source URL, categories, labeled timestamps, match evidence and content identifier. Identical captures reuse their directories. Changed content and title collisions can produce suffixed directories.
@@ -52,23 +53,23 @@ A completed search prints the match and page counts and exits successfully, incl
 
 ## Catalog access
 
-The agent follows same-origin links, submits GET and URL-encoded POST forms and keeps cookies for the run. For a “Load more” control, the model can read its attributes and scripts, open embedded JSON or call a source-declared GET endpoint with the site's cursor. For JavaScript applications the model can open headless Chromium, inspect the rendered list, fill a search field, click a result, scroll or return to the listing. Browser navigation uses one temporary profile for the run.
+Every search starts over HTTP. The agent follows same-origin links, submits GET and URL-encoded POST forms, and reads embedded JSON. For a “Load more” control, it can inspect the site's scripts and call the declared endpoint with the next cursor. It can also use a same-origin OpenSearch GET template to find HTML or JSON results.
 
-Some catalogs advertise a search interface through an OpenSearch description. The agent can read a same-origin description and use its GET query template to request HTML or JSON results. A template that returns only an application shell still needs a separate source for the actual records.
+For a listing or control that needs JavaScript, the model can open headless Chromium, fill fields, click, scroll and revisit the listing. Install `chromium` on PATH or pass `--chromium /absolute/path/to/chromium`. Links from the rendered listing reopen in the same browser session, including URLs such as `/issues#/123`. Links queued from an HTTP page continue over HTTP.
 
-DBSearcher starts searches over HTTP. Chromium starts on demand using the `chromium` executable from PATH. Use `--chromium /absolute/path/to/chromium` for a different installation. On a browser failure DBSearcher revisits the current catalog URL with an HTTP GET and the most recently synchronized catalog cookies. A shell with no accessible records is an incomplete branch. Other queued pages still run. The logs identify the failed tool and the fallback.
+If the Chromium executable is missing or lacks execute permission, DBSearcher logs that HTTP tools are available and the model can use them immediately. If an attempted browser operation fails, DBSearcher retries the page over HTTP with the last synchronized catalog cookies. If the HTTP sources expose only an application shell, the agent reports an incomplete branch and continues the queue.
+
+Both modes support login through a same-origin POST form. The model selects the controls and DBSearcher supplies the credentials. The model receives the page outline and selected content, including records visible after login.
 
 ### Optional SingleFile snapshots
 
-Add `--single-file` to a search run from the repository root. After publishing a record's `content.html` and `metadata.json`, DBSearcher invokes `third_party/single-file-cli-bin/single-file-x86_64-linux` to capture the source URL into `page.html`. Install the Linux x86-64 executable from the SingleFile CLI release in that location and run the command below. The source submodule can stay empty. To run from another directory, supply the absolute binary path with `--single-file=/path/to/single-file`. [SingleFile CLI release](https://github.com/gildas-lormeau/single-file-cli/releases/tag/v2.31.0)
+To add `page.html`, install the Linux x86-64 executable from the SingleFile CLI release at `third_party/single-file-cli-bin/single-file-x86_64-linux` and make it executable. Use `--single-file` when running from the repository root, or `--single-file=/absolute/path/to/single-file` elsewhere. The source submodule can stay empty. [SingleFile CLI release](https://github.com/gildas-lormeau/single-file-cli/releases/tag/v2.31.0)
 
 ```sh
 chmod +x third_party/single-file-cli-bin/single-file-x86_64-linux
 ```
 
-SingleFile reopens the URL with catalog cookies and the configured proxy. Views held only in JavaScript memory may reopen differently. DBSearcher checks the snapshot for the selected record text before publishing it. A failed capture logs a warning and leaves the standard archive available. A missing or non-executable capture tool is skipped for the rest of the run.
-
-The model sees page outlines, requested script excerpts and selected content, including records visible after login. The HTTP client supplies login credentials directly to the form.
+SingleFile opens the URL in its own headless browser with the catalog cookies and proxy. A view held only in JavaScript memory may reopen differently. Records selected together share one capture. Each gets a snapshot only if the capture contains its selected text. A failed capture logs a warning and leaves the standard archive available. A later run can fill in a missing snapshot. If the SingleFile executable is missing or lacks execute permission, DBSearcher skips it for the rest of the run.
 
 ## Development
 
@@ -76,18 +77,17 @@ The model sees page outlines, requested script excerpts and selected content, in
 cargo fmt --all --check
 cargo clippy --all-targets --all-features --locked -- -D warnings
 cargo test --locked
-cargo build --locked
-python3 tests/catalog_e2e.py
+cargo build --release --locked
+python3 -B tests/catalog_e2e.py --binary target/release/dbsearcher
 ```
 
-The end-to-end fixture exercises login, retries, pagination and archive contents locally. To use a real model, add `--llm-config ./llm.toml`. The live-model scenarios use the release executable by default.
+The end-to-end fixture exercises HTTP login, model retries, pagination and archive contents locally. For additional HTTP scenarios against a real model, run the command below. It uses local catalogs and an empty PATH to exercise the built-in HTTP tools.
 
 ```sh
-cargo build --release --locked
-python3 tests/agent_cases.py --llm-config ./llm.toml
+python3 -B tests/agent_cases.py --llm-config ./llm.toml
 ```
 
-The capture integration suite uses a local catalog, a fixture model, system Chromium and the SingleFile executable. It includes a browser process crash, HTTP session recovery, inaccessible listings and failed or incorrect snapshots.
+The capture suite uses local catalogs, a fixture model, Chromium and the SingleFile executable. It checks browser crashes and HTTP recovery, mixed HTTP and browser links, fragment navigation and snapshot reuse.
 
 ```sh
 python3 -B tests/capture_e2e.py

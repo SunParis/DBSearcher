@@ -4,9 +4,9 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use scraper::{ElementRef, Html, Node};
 use std::{
     fs,
-    io::ErrorKind,
+    io::{ErrorKind, Write},
     os::unix::process::CommandExt,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -30,31 +30,38 @@ impl<'a> SingleFile<'a> {
         }
     }
 
-    pub fn capture(&mut self, catalog: &Catalog, url: &Url, record: &Path, fragment: &str) {
+    /// Capture the observation once, then verify each pending archive separately.
+    pub fn capture(&mut self, catalog: &Catalog, url: &Url, records: &[(PathBuf, &str)]) {
         let Some(executable) = self.executable else {
             return;
         };
-        let destination = record.join("page.html");
-        if destination.is_file() {
+        let mut pending = records
+            .iter()
+            .filter(|(dir, _)| !dir.join("page.html").is_file())
+            .peekable();
+        if pending.peek().is_none() {
             return;
         }
-        if let Err(error) = self.run(executable, catalog, url, &destination, fragment) {
-            warn!(url = %address(url), reason = %format_args!("{error:#}"), "SingleFile failed; keeping standard archive");
-        } else {
-            debug!(url = %address(url), "Published SingleFile snapshot");
+        let html = match self.run(executable, catalog, url) {
+            Ok(html) => html,
+            Err(error) => {
+                warn!(url = %address(url), reason = %format_args!("{error:#}"), "SingleFile failed; keeping standard archive");
+                return;
+            }
+        };
+        let text = visible_text(&Html::parse_document(&html)).join(" ");
+        for (dir, fragment) in pending {
+            match publish(dir, &html, &text, fragment) {
+                Ok(()) => debug!(record = %dir.display(), "Published SingleFile snapshot"),
+                Err(error) => {
+                    warn!(record = %dir.display(), reason = %format_args!("{error:#}"), "SingleFile failed; keeping standard archive")
+                }
+            }
         }
     }
 
-    fn run(
-        &mut self,
-        executable: &Path,
-        catalog: &Catalog,
-        url: &Url,
-        destination: &Path,
-        fragment: &str,
-    ) -> Result<()> {
-        let output =
-            NamedTempFile::new_in(destination.parent().context("missing archive directory")?)?;
+    fn run(&mut self, executable: &Path, catalog: &Catalog, url: &Url) -> Result<String> {
+        let output = NamedTempFile::new()?;
         let mut cmd = Command::new(executable);
         cmd.arg("--dump-content")
             .arg("--browser-load-max-time=30000")
@@ -103,16 +110,23 @@ impl<'a> SingleFile<'a> {
             thread::sleep(Duration::from_millis(100));
         }
         drop(cookie_file);
-        let snapshot = fs::read_to_string(output.path())?;
-        ensure!(
-            contains_record(&snapshot, fragment),
-            "captured page lacks the selected record text"
-        );
-        match output.persist_noclobber(destination) {
-            Ok(_) => Ok(()),
-            Err(e) if e.error.kind() == ErrorKind::AlreadyExists => Ok(()),
-            Err(e) => Err(e.into()),
-        }
+        Ok(fs::read_to_string(output.path())?)
+    }
+}
+
+/// A fresh browser may open a different client-side view at the same URL.
+fn publish(dir: &Path, html: &str, text: &str, fragment: &str) -> Result<()> {
+    let selected = visible_text(&Html::parse_fragment(fragment));
+    ensure!(
+        !selected.is_empty() && selected.iter().all(|part| text.contains(part)),
+        "captured page lacks the selected record text"
+    );
+    let mut output = NamedTempFile::new_in(dir)?;
+    output.write_all(html.as_bytes())?;
+    match output.persist_noclobber(dir.join("page.html")) {
+        Ok(_) => Ok(()),
+        Err(e) if e.error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -135,11 +149,4 @@ fn visible_text(html: &Html) -> Vec<String> {
             (!text.is_empty()).then_some(text)
         })
         .collect()
-}
-
-/// A fresh browser may open a login page or a different client-side view at the same URL.
-fn contains_record(snapshot: &str, fragment: &str) -> bool {
-    let text = visible_text(&Html::parse_document(snapshot)).join(" ");
-    let selected = visible_text(&Html::parse_fragment(fragment));
-    !selected.is_empty() && selected.iter().all(|part| text.contains(part))
 }

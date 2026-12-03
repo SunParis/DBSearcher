@@ -17,7 +17,7 @@ use reqwest::{
     header::CONTENT_TYPE,
     redirect::Policy,
 };
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 use url::Url;
 
 use crate::{
@@ -32,6 +32,7 @@ pub struct Catalog {
     client: Client,
     cookies: Arc<reqwest_cookie_store::CookieStoreMutex>,
     browser: Option<Browser>,
+    cookies_before_http: Option<Vec<serde_json::Value>>,
     origin: url::Origin,
     browser_unavailable: bool,
     http_only_pages: HashSet<Url>,
@@ -60,12 +61,17 @@ impl Catalog {
         if let Some(proxy) = &args.proxy {
             client = client.proxy(Proxy::all(proxy.as_str())?);
         }
+        let browser_unavailable = !Browser::available(&args.chromium);
+        if browser_unavailable {
+            info!(executable = %args.chromium.display(), "Chromium unavailable; using HTTP catalog tools");
+        }
         Ok(Self {
             client: client.build()?,
             cookies,
             browser: None,
+            cookies_before_http: None,
             origin,
-            browser_unavailable: false,
+            browser_unavailable,
             http_only_pages: HashSet::new(),
         })
     }
@@ -98,16 +104,22 @@ impl Catalog {
         url: &Url,
         action: Option<(&Action, &Page)>,
     ) -> Result<Page> {
-        if self.browser.is_none() {
-            let cookies = self.cookies(&args.url)?;
-            self.browser = Some(Browser::launch(args, cookies).inspect_err(|error| {
-                self.browser_unavailable |= crate::config::missing_executable(error);
-            })?);
-        }
-        let browser = self
-            .browser
-            .as_mut()
-            .context("browser session unavailable")?;
+        let updates = if let Some(before) = self.cookies_before_http.take() {
+            cookies::changes(before, self.cookies(&args.url)?)
+        } else if self.browser.is_none() {
+            self.cookies(&args.url)?
+        } else {
+            Vec::new()
+        };
+        let browser = match self.browser {
+            Some(ref mut browser) => browser,
+            None => self
+                .browser
+                .insert(Browser::launch(args).inspect_err(|error| {
+                    self.browser_unavailable |= crate::config::missing_executable(error);
+                })?),
+        };
+        browser.set_cookies(updates)?;
         let page = match action {
             Some((action, page)) => browser.act(action, page, args)?,
             None => browser.visit(url)?,
@@ -143,11 +155,16 @@ impl Catalog {
         }
     }
 
-    pub fn visit(&mut self, url: &Url, args: &Args) -> Result<Page> {
-        if self.browser.is_some() && self.can_render(url) {
+    pub fn visit(&mut self, url: &Url, args: &Args, from_browser: bool) -> Result<Page> {
+        if from_browser && self.can_render(url) {
             self.browser_step(args, url, None)
         } else {
-            self.data(url)
+            if self.browser.is_some() && self.cookies_before_http.is_none() {
+                self.cookies_before_http = Some(self.cookies(&args.url)?);
+            }
+            let mut page = self.data(url)?;
+            page.http_fallback = from_browser;
+            Ok(page)
         }
     }
 
@@ -161,6 +178,8 @@ impl Catalog {
     }
 
     fn fetch(&self, method: Method, url: Url, fields: &[(String, String)]) -> Result<Page> {
+        // The fragment identifies a client-side route and is absent from the HTTP request.
+        let fragment = url.fragment().map(str::to_owned);
         let response = self.send(method, url, fields)?;
         let media_type = response
             .headers()
@@ -173,7 +192,9 @@ impl Catalog {
             .trim()
             .to_ascii_lowercase();
         let mut url = response.url().clone();
-        url.set_fragment(None);
+        if url.fragment().is_none() {
+            url.set_fragment(fragment.as_deref());
+        }
         if media_type == "application/json" || media_type.ends_with("+json") {
             let json = response
                 .json()

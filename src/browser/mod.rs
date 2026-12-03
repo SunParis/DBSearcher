@@ -5,6 +5,8 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    env,
+    path::Path,
     thread,
     time::{Duration, Instant},
 };
@@ -25,17 +27,35 @@ pub struct Browser {
 }
 
 impl Browser {
-    pub fn launch(args: &Args, cookies: Vec<Value>) -> Result<Self> {
-        let mut tab = Tab::launch(&args.chromium, args.url.origin(), args.proxy.as_ref())?;
-        if !cookies.is_empty() {
-            tab.call("Network.setCookies", json!({"cookies":cookies}))?;
+    /// Check the configured path without starting a browser for an HTTP page.
+    pub fn available(executable: &Path) -> bool {
+        use rustix::fs::{Access, AtFlags, CWD, accessat};
+        let runnable = |path: &Path| {
+            path.is_file() && accessat(CWD, path, Access::EXEC_OK, AtFlags::EACCESS).is_ok()
+        };
+        if executable.parent() != Some(Path::new("")) {
+            return runnable(executable);
         }
+        let path = env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
+        env::split_paths(&path).any(|dir| runnable(&dir.join(executable)))
+    }
+
+    pub fn launch(args: &Args) -> Result<Self> {
+        let tab = Tab::launch(&args.chromium, args.url.origin(), args.proxy.as_ref())?;
         Ok(Self {
             tab,
             origin: args.url.origin().ascii_serialization(),
             world: 0,
             generation: 0,
         })
+    }
+
+    pub fn set_cookies(&mut self, cookies: Vec<Value>) -> Result<()> {
+        if !cookies.is_empty() {
+            self.tab
+                .call("Network.setCookies", json!({"cookies":cookies}))?;
+        }
+        Ok(())
     }
 
     pub fn visit(&mut self, url: &Url) -> Result<Page> {

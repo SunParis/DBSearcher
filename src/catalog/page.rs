@@ -224,9 +224,6 @@ impl Page {
         self.serial += 1;
         let id = self.serial;
         self.has_content |= matches!(tag, "input" | "select" | "textarea");
-        if matches!(tag, "input" | "select" | "textarea" | "button") {
-            self.controls.insert(id, element.id());
-        }
         let start = self.archive.len();
         let mut notes = Map::new();
         if self.generation.is_some()
@@ -274,21 +271,23 @@ impl Page {
         {
             notes.insert("script_control".into(), Value::Bool(true));
         }
-        let attributes: Vec<_> = element
-            .value()
-            .attrs()
-            .filter(|(name, _)| {
-                (name.starts_with("data-") || name.starts_with("on"))
-                    && !(self.generation.is_some() && name.starts_with("data-db-"))
-            })
-            .map(|(name, value)| format!("{name}={}", serde_json::Value::from(value)))
-            .collect();
-        if !attributes.is_empty() {
-            let source = self.add_source(Source::inline(
-                format!("attributes of #{id} {tag}"),
-                attributes.join("\n"),
-            ));
-            notes.insert("source".into(), Value::from(source));
+        if self.generation.is_none() {
+            if matches!(tag, "input" | "select" | "textarea" | "button") {
+                self.controls.insert(id, element.id());
+            }
+            let attributes: Vec<_> = element
+                .value()
+                .attrs()
+                .filter(|(name, _)| name.starts_with("data-") || name.starts_with("on"))
+                .map(|(name, value)| format!("{name}={}", Value::from(value)))
+                .collect();
+            if !attributes.is_empty() {
+                let source = self.add_source(Source::inline(
+                    format!("attributes of #{id} {tag}"),
+                    attributes.join("\n"),
+                ));
+                notes.insert("source".into(), Value::from(source));
+            }
         }
         if let Some(dom_id) = element.attr("id") {
             notes.insert("id".into(), Value::from(dom_id));
@@ -311,14 +310,13 @@ impl Page {
                 .ok()
                 .filter(|url| validate_http(url).is_ok());
             notes.insert("queueable".into(), Value::Bool(false));
-            if let Some(mut url) = link {
+            if let Some(url) = link {
                 write!(self.archive, " href=\"{}\"", escape(url.as_str()))?;
                 notes.insert("href".into(), Value::from(url.as_str()));
                 if url.origin() == self.url.origin()
                     && !href.trim().is_empty()
-                    && !href.trim().starts_with('#')
+                    && (self.generation.is_some() || !href.trim().starts_with('#'))
                 {
-                    url.set_fragment(None);
                     self.links.insert(id, url);
                     notes.insert("queueable".into(), Value::Bool(true));
                 }

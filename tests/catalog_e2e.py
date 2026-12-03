@@ -199,7 +199,7 @@ def main():
         command = [args.binary.resolve(), "--llm-config", args.llm_config or config,
                    "--url", base, "--query", QUERY, "--output", output]
         env = dict(os.environ, DBSEARCHER_USERNAME=USER, DBSEARCHER_PASSWORD=PASSWORD)
-        # The catalog client runs entirely inside the executable.
+        # Exercise HTTP navigation with no browser or desktop available.
         env["PATH"] = temp
         for variable in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
             env.pop(variable, None)

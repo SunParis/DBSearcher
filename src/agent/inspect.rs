@@ -75,9 +75,11 @@ pub fn inspect(
     let mut tools = PageTools::default();
     let mut result = Inspection::default();
     input["sources"] = serde_json::to_value(&page.sources)?;
-    input["can_render"] = json!(catalog.can_render(&page.url));
+    let rendered = page.generation.is_some();
+    let browser_available = catalog.can_render(&page.url);
+    input["can_render"] = json!(!rendered && browser_available);
     input["http_fallback"] = json!(page.http_fallback);
-    input["rendered"] = json!(page.generation.is_some());
+    input["rendered"] = json!(rendered);
     input["script_shell"] = json!(page.script_shell);
     input["external_script_count"] = json!(page.external_scripts);
     input["feed_url"] = json!(feed);
@@ -156,40 +158,35 @@ pub fn inspect(
         }
         info!("Running tool");
         let started = Instant::now();
-        let next = match &action {
-            Action::Render if page.generation.is_none() => catalog
+        let next = match (&action, rendered) {
+            (Action::Render, false) => catalog
                 .browser_step(args, &page.url, None)
                 .map(|p| (p, None)),
-            Action::Render => Err(anyhow::anyhow!("already rendered; use observe")),
-            Action::Observe
-            | Action::Back
-            | Action::Click { .. }
-            | Action::Fill { .. }
-            | Action::Scroll { .. }
-            | Action::Login { .. }
-                if page.generation.is_some() =>
-            {
-                catalog
-                    .browser_step(args, &page.url, Some((&action, page)))
-                    .map(|p| (p, None))
-            }
-            Action::Observe
-            | Action::Back
-            | Action::Click { .. }
-            | Action::Fill { .. }
-            | Action::Scroll { .. } => Err(anyhow::anyhow!("render this page first")),
-            _ if page.generation.is_some() => Err(anyhow::anyhow!("use a rendered page operation")),
-            Action::OpenJson { source, after } => {
+            (
+                Action::Observe
+                | Action::Back
+                | Action::Click { .. }
+                | Action::Fill { .. }
+                | Action::Scroll { .. }
+                | Action::Login { .. },
+                true,
+            ) => catalog
+                .browser_step(args, &page.url, Some((&action, page)))
+                .map(|p| (p, None)),
+            (Action::OpenJson { source, after }, false) => {
                 debug!(source, "Opening JSON from source");
                 tools
                     .open_json(catalog, page, *source, after)
                     .map(|p| (p, None))
             }
-            Action::ReadSource {
-                source,
-                find,
-                offset,
-            } => {
+            (
+                Action::ReadSource {
+                    source,
+                    find,
+                    offset,
+                },
+                false,
+            ) => {
                 debug!(
                     source,
                     offset,
@@ -210,12 +207,14 @@ pub fn inspect(
                     Err(error) => Err(error),
                 }
             }
-            Action::GetData { endpoint, query } => tools
+            (Action::GetData { endpoint, query }, false) => tools
                 .data_url(page, endpoint, query, feed)
                 .and_then(|(url, feed)| Ok((catalog.data(&url)?, Some(feed)))),
-            Action::Search { .. } | Action::Login { .. } => {
+            (Action::Search { .. } | Action::Login { .. }, false) => {
                 catalog.act(&action, page, args).map(|next| (next, None))
             }
+            (_, true) => Err(anyhow::anyhow!("use a rendered page operation")),
+            (_, false) => Err(anyhow::anyhow!("render this page first")),
         };
         match next {
             Ok((next_page, feed)) => {
@@ -226,7 +225,7 @@ pub fn inspect(
             Err(error) => {
                 let reason = format!("{error:#}");
                 warn!(%reason, elapsed_ms = started.elapsed().as_millis(), "Tool failed");
-                if input["can_render"] == true && !catalog.can_render(&page.url) {
+                if browser_available && !catalog.can_render(&page.url) {
                     // Both the browser and the recovery GET failed for this branch.
                     result.blocked = Some(reason);
                     break;

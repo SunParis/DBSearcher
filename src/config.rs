@@ -5,17 +5,19 @@ use anyhow::{Result, ensure};
 use clap::Parser;
 use url::Url;
 
+const SINGLE_FILE_EXECUTABLE: &str = "third_party/single-file-cli-bin/single-file-x86_64-linux";
+
 #[derive(Parser)]
 #[command(version, about)]
 pub struct Args {
     /// Show HTTP timing, model attempts, tool results and queue details on stderr.
     #[arg(short, long)]
     pub verbose: bool,
-    /// Chromium executable used for rendered pages.
+    /// Chromium executable for browser navigation and optional SingleFile snapshots.
     #[arg(long, default_value = "chromium")]
     pub chromium: PathBuf,
-    /// Add a complete page.html snapshot using the SingleFile executable.
-    #[arg(long, num_args = 0..=1, default_missing_value = "third_party/single-file-cli-bin/single-file-x86_64-linux", value_name = "EXECUTABLE")]
+    #[arg(long, num_args = 0..=1, default_missing_value = SINGLE_FILE_EXECUTABLE,
+          value_name = "EXECUTABLE", help = format!("Add a page.html snapshot using SingleFile [default executable: {SINGLE_FILE_EXECUTABLE}]"))]
     pub single_file: Option<PathBuf>,
     /// TOML file containing the [llm] connection settings.
     #[arg(long)]
