@@ -1,0 +1,3 @@
+[submodule "third_party/single-file-cli"]
+	path = third_party/single-file-cli
+	url = https://github.com/gildas-lormeau/single-file-cli.git
