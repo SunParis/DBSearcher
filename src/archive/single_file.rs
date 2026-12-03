@@ -49,6 +49,7 @@ impl<'a> SingleFile<'a> {
                 return;
             }
         };
+        crate::diagnostics::capture("single_file", url, &html);
         let text = visible_text(&Html::parse_document(&html)).join(" ");
         for (dir, fragment) in pending {
             match publish(dir, &html, &text, fragment) {

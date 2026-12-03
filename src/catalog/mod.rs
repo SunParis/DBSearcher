@@ -24,7 +24,7 @@ use crate::{
     agent::Action,
     browser::Browser,
     config::{Args, validate_http},
-    diagnostics::address,
+    diagnostics::{address, capture, log_error_body},
 };
 pub use page::Page;
 
@@ -78,16 +78,15 @@ impl Catalog {
 
     fn source_text(&self, url: &Url) -> Result<String> {
         let response = self.send(Method::GET, url.clone(), &[])?;
-        let mime = response
+        let returned_html = response
             .headers()
             .get(CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        ensure!(
-            !mime.starts_with("text/html"),
-            "source request returned an HTML page"
-        );
-        Ok(response.text().map_err(reqwest::Error::without_url)?)
+            .is_some_and(|mime| mime.starts_with("text/html"));
+        let text = response.text().map_err(reqwest::Error::without_url)?;
+        capture("source", url, &text);
+        ensure!(!returned_html, "source request returned an HTML page");
+        Ok(text)
     }
 
     pub fn can_render(&self, url: &Url) -> bool {
@@ -196,10 +195,11 @@ impl Catalog {
             url.set_fragment(fragment.as_deref());
         }
         if media_type == "application/json" || media_type.ends_with("+json") {
-            let json = response
-                .json()
-                .map_err(reqwest::Error::without_url)
-                .context("reading catalog JSON")?;
+            let bytes = response.bytes().map_err(reqwest::Error::without_url)?;
+            if tracing::enabled!(tracing::Level::DEBUG) {
+                capture("http_json", &url, &String::from_utf8_lossy(&bytes));
+            }
+            let json = serde_json::from_slice(&bytes).context("reading catalog JSON")?;
             return Page::parse(url, &structured::html(&json));
         }
         if !matches!(
@@ -208,7 +208,9 @@ impl Catalog {
         ) {
             bail!("unsupported catalog content type {media_type}");
         }
-        Page::parse(url, &response.text().map_err(reqwest::Error::without_url)?)
+        let html = response.text().map_err(reqwest::Error::without_url)?;
+        capture("http_html", &url, &html);
+        Page::parse(url, &html)
     }
 
     fn send(&self, method: Method, mut url: Url, fields: &[(String, String)]) -> Result<Response> {
@@ -234,9 +236,10 @@ impl Catalog {
             .with_context(|| format!("catalog {method} {target}"))?;
         debug!(%method, url = %address(response.url()), status = response.status().as_u16(),
             headers_ms = start.elapsed().as_millis(), "Received catalog headers");
-        response
-            .error_for_status()
-            .map_err(reqwest::Error::without_url)
-            .with_context(|| format!("catalog {method} {target}"))
+        if let Err(error) = response.error_for_status_ref() {
+            log_error_body(response);
+            return Err(error.without_url()).with_context(|| format!("catalog {method} {target}"));
+        }
+        Ok(response)
     }
 }

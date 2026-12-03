@@ -10,7 +10,7 @@ const SINGLE_FILE_EXECUTABLE: &str = "third_party/single-file-cli-bin/single-fil
 #[derive(Parser)]
 #[command(version, about)]
 pub struct Args {
-    /// Show HTTP timing, model attempts, tool results and queue details on stderr.
+    /// Print full model exchanges, page captures and diagnostic timings to stderr.
     #[arg(short, long)]
     pub verbose: bool,
     /// Chromium executable for browser navigation and optional SingleFile snapshots.

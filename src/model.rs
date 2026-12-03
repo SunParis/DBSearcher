@@ -13,7 +13,10 @@ use serde_json::{Value, json};
 use tracing::{debug, info, info_span, warn};
 use url::Url;
 
-use crate::{config::validate_http, diagnostics::address};
+use crate::{
+    config::validate_http,
+    diagnostics::{address, log_error_body},
+};
 
 const RETRIES: u32 = 10;
 
@@ -119,7 +122,7 @@ impl Model {
         let mut retry = 0_u32;
         loop {
             let start = Instant::now();
-            debug!(attempt = retry + 1, "Sending model request");
+            debug!(attempt = retry + 1, body = %body, "Sending model request");
             let result = self
                 .client
                 .post(self.settings.url.clone())
@@ -134,6 +137,7 @@ impl Model {
                             attempt = retry + 1,
                             elapsed_ms = start.elapsed().as_millis(),
                             bytes = bytes.len(),
+                            body = %String::from_utf8_lossy(&bytes),
                             "Received model response"
                         );
                         return Ok(bytes.to_vec());
@@ -142,11 +146,6 @@ impl Model {
                 },
                 Ok(resp) => {
                     let status = resp.status();
-                    if !transient(status) {
-                        bail!(
-                            "model endpoint returned HTTP {status}; check the endpoint, key, model and effort"
-                        );
-                    }
                     if let Some(seconds) = resp
                         .headers()
                         .get("retry-after")
@@ -154,6 +153,12 @@ impl Model {
                         .and_then(|v| v.parse::<u64>().ok())
                     {
                         delay = Duration::from_secs(seconds);
+                    }
+                    log_error_body(resp);
+                    if !transient(status) {
+                        bail!(
+                            "model endpoint returned HTTP {status}; check the endpoint, key, model and effort"
+                        );
                     }
                     anyhow::anyhow!("HTTP {status}")
                 }

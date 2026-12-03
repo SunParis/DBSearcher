@@ -105,7 +105,7 @@ class Handler(BaseHTTPRequestHandler):
             assert self.headers["Authorization"] == "Bearer fixture-api-key"
             if self.server.failures < 10:
                 self.server.failures += 1
-                self.send_body("", 503, headers={"Retry-After": "0"})
+                self.send_body("Fixture model is busy", 503, headers={"Retry-After": "0"})
                 return
             data = json.loads(payload["messages"][1]["content"])
             reply = json.dumps(decide(data))
@@ -213,7 +213,18 @@ def main():
             assert "Received model response" in run.stderr and "elapsed_ms=" in run.stderr
             assert 'tool{name="login"}' in run.stderr and "Requesting archive selection review" in run.stderr
             assert "Published record" in run.stderr and "Queue updated" in run.stderr
-            assert all(value not in run.stderr for value in (USER, PASSWORD, "fixture-api-key", "fixture-login-token"))
+            requests = [json.loads(line.split(" body=", 1)[1]) for line in run.stderr.splitlines()
+                        if "Sending model request attempt=" in line]
+            replies = [json.loads(line.split(" body=", 1)[1]) for line in run.stderr.splitlines()
+                       if "Received model response attempt=" in line]
+            assert requests[0]["messages"][0]["role"] == "system"
+            assert json.loads(requests[0]["messages"][1]["content"])["query"] == QUERY
+            assert requests[:11] == [requests[0]] * 11
+            assert len(requests) == len(replies) + 10
+            assert "criteria" in json.loads(replies[0]["choices"][0]["message"]["content"])
+            assert run.stderr.count("body=Fixture model is busy") == 10
+            assert LOGIN in run.stderr and 'kind="http_json"' in run.stderr
+            assert all(value not in run.stderr for value in (USER, PASSWORD, "fixture-api-key"))
             assert "Records matched: 2" in run.stdout and "DEBUG" not in run.stdout
         assert {p.name for p in output.iterdir() if p.is_dir()} == {"Marsh Census", "River Census"}
         for key in ("marsh", "river"):
@@ -230,25 +241,33 @@ def main():
             discovery_output = Path(temp) / "discovery"
             discovery = [args.binary.resolve(), "--llm-config", config, "--url", base + "/directory",
                          "--query", QUERY, "--output", discovery_output]
-            found = subprocess.run(discovery, env=env, capture_output=True, text=True)
+            found = subprocess.run([*discovery, "--verbose"], env=env, capture_output=True, text=True)
             assert found.returncode == 0 and "Records matched: 1" in found.stdout, found.stderr
             assert (discovery_output / "Marsh Census" / "content.html").is_file()
             assert "requesting correction" not in found.stderr
+            assert 'kind="source"' in found.stderr and "content=<OpenSearchDescription>" in found.stderr
             print("Verified narrated decisions and an OpenSearch query from an application shell.")
             for path, expected in [("/shell", set()), ("/partial", {"Marsh Census"})]:
                 branch_output = Path(temp) / path[1:]
                 branch = [args.binary.resolve(), "--llm-config", config, "--url", base + path,
                           "--query", QUERY, "--output", branch_output]
+                if path == "/partial":
+                    branch.append("--verbose")
                 run = subprocess.run(branch, env=env, capture_output=True, text=True)
                 assert run.returncode != 0 and "search incomplete" in run.stderr, run.stderr
-                assert " WARN " in run.stderr and "Search failed" in run.stderr and " DEBUG " not in run.stderr
+                assert " WARN " in run.stderr and "Search failed" in run.stderr
                 if path == "/shell":
+                    assert " DEBUG " not in run.stderr
                     line = next(line for line in run.stderr.splitlines() if "Tool failed" in line)
                     assert "page{id=1 " in line and "/shell" in line and "decision{turn=1}" in line
                     assert 'tool{name="read_source"}' in line and "/app.js" in line and "503" in line
                     assert PRIVATE_QUERY not in run.stderr
                 else:
                     assert "requesting correction" in run.stderr
+                    replies = [json.loads(line.split(" body=", 1)[1])["choices"][0]["message"]["content"]
+                               for line in run.stderr.splitlines() if "Received model response attempt=" in line]
+                    assert '{"records":' in replies and any(r.startswith("I’ll check the matches.") for r in replies)
+                    assert "JSON validation failed" in run.stderr
                 assert {p.name for p in branch_output.iterdir() if p.is_dir()} == expected
             assert not server.errors, server.errors
             print("Verified incomplete searches for a script shell and inaccessible pagination.")

@@ -103,6 +103,7 @@ impl Browser {
             "browser left the configured origin"
         );
         self.generation += 1;
+        crate::diagnostics::capture("chromium_dom", &snapshot.url, &snapshot.html);
         Page::rendered(snapshot.url, &snapshot.html, self.generation)
     }
 

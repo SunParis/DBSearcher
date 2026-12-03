@@ -259,9 +259,11 @@ def browsing(binary, root, chromium, single_file):
             # Only the fixture proxy can serve this host. A loopback catalog would bypass Chromium's proxy.
             output = root / "proxied"
             result = run(binary, model, "http://catalog.invalid/app", output, "--proxy", base,
-                         "--chromium", chromium, "--single-file", single_file)
+                         "--chromium", chromium, "--single-file", single_file, "--verbose")
             assert result.returncode == 0 and not server.errors, (server.errors, result.stderr)
             assert "Chromium failed" not in result.stderr, result.stderr
+            assert 'kind="chromium_dom"' in result.stderr and 'kind="single_file"' in result.stderr
+            assert (output / "Rendered report" / "page.html").read_text() in result.stderr
             for filename in ("content.html", "page.html"):
                 assert "Eighteen reeds" in (output / "Rendered report" / filename).read_text()
             print("PASS HTTP, Chromium and SingleFile through an HTTP proxy", flush=True)

@@ -27,7 +27,7 @@ The four flags above are required. The starting URL can be a listing, form, deta
 
 Progress and warnings go to stderr with UTC timestamps. Each page has an ID and address. Decision turns and tool names show which operation was running when a retry, validation error or blocked branch occurred. Record paths and the final counts go to stdout.
 
-Add `-v` or `--verbose` to include catalog HTTP methods and status codes, time to response headers, model request attempts and timings, decision and queue counts, source references and archive writes. The following command saves the diagnostic log during a search.
+Use `-v` or `--verbose` to print each model request body and raw response body to stderr, including retries, malformed replies and correction requests. Each page capture includes the URL, byte count and full text. The `kind` field identifies HTTP HTML, HTTP JSON, a fetched script or description, Chromium's rendered DOM projection, or a SingleFile HTML snapshot. HTTP error responses include their bodies when available.
 
 ```sh
 ./target/release/dbsearcher --verbose --llm-config ./llm.toml \
@@ -35,7 +35,7 @@ Add `-v` or `--verbose` to include catalog HTTP methods and status codes, time t
   --output ./books 2>dbsearcher.log
 ```
 
-HTTP request logs use the origin and path, omitting query strings and fragments. Model and form traffic is logged as operations and counts. Failure reasons can include site-specific text.
+Verbose logs can contain full query strings, hidden form values and records visible after login. Authorization headers, cookie headers and submitted login forms are excluded from request logging.
 
 ## Results
 
