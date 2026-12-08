@@ -4,21 +4,36 @@ DBSearcher is a Rust agent that searches a web catalog from a natural-language r
 
 ## Run a search
 
-For a new installation, copy the example configuration to `llm.toml` and set the API URL, API key, model name and reasoning effort in its `[llm]` section. Git ignores the root-level `llm.toml`. [Example configuration](examples/llm.toml)
+Pass one complete TOML file with `--config`, or supply all required settings as flags. Mixing `--config` with any run flag, including `--verbose`, exits with status 2 before the file is opened or a search starts.
 
 ```sh
 cargo build --release --locked
-./target/release/dbsearcher \
-  --llm-config ./llm.toml \
-  --url https://books.toscrape.com/ \
-  --query "Find the Travel book titled It's Only the Himalayas and save its description and product information." \
-  --output ./books
+cp examples/run.toml run.toml
+# Edit run.toml to set the catalog, query, output and model settings.
+./target/release/dbsearcher --config run.toml
 ```
 
-The four flags above are required. The starting URL can be a listing, form, detail page or JSON endpoint. DBSearcher creates the output directory and any missing parents. In the query, specify which date matters when a record has multiple timestamps. Relative dates use the local time at the start of the search. Ranked queries depend on the order the catalog exposes.
+The file puts `url`, `query` and `output` at the top level, with the model endpoint, name, key and reasoning effort under `[llm]`. To migrate an old model file, keep its `[llm]` section and insert the search settings above it. Git ignores the root-level `run.toml` and `test.toml`. [Example configuration](examples/run.toml)
 
-- `--proxy` applies to catalog requests and accepts HTTP, HTTPS or SOCKS5 proxy URLs without credentials.
-- For form login, set `DBSEARCHER_USERNAME` and `DBSEARCHER_PASSWORD` or pass `--username` and `--password` together.
+The same search can be started entirely with flags.
+
+```sh
+./target/release/dbsearcher \
+    --url https://books.toscrape.com/ \
+    --query "Find the Travel book titled It's Only the Himalayas and save its description and product information." \
+    --output ./books \
+    --model-url https://api.openai.com/v1 \
+    --model-name your-model \
+    --api-key "$MODEL_API_KEY" \
+    --effort medium
+```
+
+Both modes require all seven settings. Relative output and executable paths in TOML resolve from the file's directory. Relative paths supplied as flags resolve from the working directory. Bare executable names such as `chromium` use PATH.
+
+The starting URL can be a listing, form, detail page or JSON endpoint. DBSearcher creates the output directory and any missing parents. In the query, specify which date matters when a record has multiple timestamps. Relative dates use the local time at the start of the search. Ranked queries depend on the order the catalog exposes.
+
+- `proxy` or `--proxy` applies to catalog requests and accepts HTTP, HTTPS or SOCKS5 proxy URLs without credentials.
+- For form login, supply both `username` and `password` in the file or both `--username` and `--password` as flags.
 - The model service must support OpenAI-compatible Chat Completions, `reasoning_effort` and JSON text replies. A bare host uses `/v1/chat/completions`. A base path gains `/chat/completions`. A full endpoint is also accepted.
 - A model request gets an initial attempt and up to **10 retries** for connection or transfer failures, HTTP 408, 429 or 5xx. Backoff grows from one to sixteen seconds unless the service supplies a numeric `Retry-After`. The client sets no output token limit.
 - The client requests JSON object mode for planning and inspection. If the endpoint rejects the format parameter, the client uses text replies for the rest of the run. It accepts a short explanation before a single JSON decision. An incomplete or ambiguous decision triggers a correction request.
@@ -27,12 +42,10 @@ The four flags above are required. The starting URL can be a listing, form, deta
 
 Progress and warnings go to stderr with UTC timestamps. Each page has an ID and address. Decision turns and tool names show which operation was running when a retry, validation error or blocked branch occurred. Record paths and the final counts go to stdout.
 
-Use `-v` or `--verbose` to print each model request body and raw response body to stderr, including retries, malformed replies and correction requests. Each page capture includes the URL, byte count and full text. The `kind` field identifies HTTP HTML, HTTP JSON, a fetched script or description, Chromium's rendered DOM projection, or a SingleFile HTML snapshot. HTTP error responses include their bodies when available.
+Set `verbose = true` at the top of the TOML file, or add `-v` or `--verbose` in flag mode, to print each model request body and raw response body to stderr, including retries, malformed replies and correction requests. Each page capture includes the URL, byte count and full text. The `kind` field identifies HTTP HTML, HTTP JSON, a fetched script or description, Chromium's rendered DOM projection, or a SingleFile HTML snapshot. HTTP error responses include their bodies when available.
 
 ```sh
-./target/release/dbsearcher --verbose --llm-config ./llm.toml \
-  --url https://books.toscrape.com/ --query "Find books about hiking" \
-  --output ./books 2>dbsearcher.log
+./target/release/dbsearcher --config run.toml 2>dbsearcher.log
 ```
 
 Verbose logs can contain full query strings, hidden form values and records visible after login. Authorization headers, cookie headers and submitted login forms are excluded from request logging.
@@ -63,7 +76,7 @@ Both modes support login through a same-origin POST form. The model selects the 
 
 ### Optional SingleFile snapshots
 
-To add `page.html`, install the Linux x86-64 executable from the SingleFile CLI release at `third_party/single-file-cli-bin/single-file-x86_64-linux` and make it executable. Use `--single-file` when running from the repository root, or `--single-file=/absolute/path/to/single-file` elsewhere. The source submodule can stay empty. [SingleFile CLI release](https://github.com/gildas-lormeau/single-file-cli/releases/tag/v2.31.0)
+To add `page.html`, install the Linux x86-64 executable from the SingleFile CLI release at `third_party/single-file-cli-bin/single-file-x86_64-linux` and make it executable. In TOML, set `single-file = true` to use the default executable relative to the configuration file, or set `single-file = "/path/to/single-file"`. Omitting the setting or using `false` disables snapshots. In flag mode use `--single-file` for the default or `--single-file=/path/to/single-file` for another executable. The source submodule can stay empty. [SingleFile CLI release](https://github.com/gildas-lormeau/single-file-cli/releases/tag/v2.31.0)
 
 ```sh
 chmod +x third_party/single-file-cli-bin/single-file-x86_64-linux
@@ -81,10 +94,10 @@ cargo build --release --locked
 python3 -B tests/catalog_e2e.py --binary target/release/dbsearcher
 ```
 
-The end-to-end fixture exercises HTTP login, model retries, pagination and archive contents locally. For additional HTTP scenarios against a real model, run the command below. It uses local catalogs and an empty PATH to exercise the built-in HTTP tools.
+The end-to-end fixture exercises HTTP login, model retries, pagination and archive contents locally. For additional HTTP scenarios against a real model, run the command below. It reads the run file’s `[llm]` table and uses local catalogs and an empty PATH to exercise the built-in HTTP tools.
 
 ```sh
-python3 -B tests/agent_cases.py --llm-config ./llm.toml
+python3 -B tests/agent_cases.py --config ./run.toml
 ```
 
 The capture suite uses local catalogs, a fixture model, Chromium and the SingleFile executable. It checks browser crashes and HTTP recovery, mixed HTTP and browser links, fragment navigation and snapshot reuse. A proxy-only catalog verifies that HTTP requests, rendered navigation and SingleFile captures can all reach the same catalog through the configured proxy.

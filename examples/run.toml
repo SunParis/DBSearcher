@@ -1,0 +1,17 @@
+url = "https://books.toscrape.com/"
+query = "Find the Travel book titled It's Only the Himalayas and save its description and product information."
+output = "./books"
+
+# Optional run settings
+# proxy = "http://127.0.0.1:7890"
+# username = "catalog-user"
+# password = "catalog-password"
+# chromium = "/usr/bin/chromium"
+# single-file = true
+# verbose = true
+
+[llm]
+url = "https://api.openai.com/v1"
+api-key = "replace-with-your-api-key"
+model-name = "replace-with-your-model"
+effort = "medium"

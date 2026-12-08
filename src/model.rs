@@ -1,78 +1,53 @@
 //! OpenAI-compatible Chat Completions transport and retry policy.
 use std::{
     cell::Cell,
-    fs,
-    path::Path,
     thread,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{StatusCode, blocking::Client, redirect::Policy};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tracing::{debug, info, info_span, warn};
 use url::Url;
 
 use crate::{
-    config::validate_http,
+    config::ModelSettings,
     diagnostics::{address, log_error_body, read_error_body},
 };
 
 const RETRIES: u32 = 10;
 
-#[derive(Deserialize)]
-struct Config {
-    llm: Settings,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "kebab-case")]
-struct Settings {
-    url: Url,
-    api_key: String,
-    model_name: String,
-    effort: String,
-}
-
-pub struct Model {
+pub struct Model<'a> {
     client: Client,
-    settings: Settings,
+    settings: &'a ModelSettings,
+    endpoint: Url,
     json_object: Cell<bool>,
 }
 
-impl Model {
-    pub fn open(path: &Path) -> Result<Self> {
-        let raw =
-            fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        // TOML parse errors can quote the original line, including an API key.
-        let Config { mut llm } = toml::from_str(&raw)
-            .map_err(|_| anyhow::anyhow!("invalid model configuration; see examples/llm.toml"))?;
-        validate_http(&llm.url)?;
-        ensure!(
-            [&llm.api_key, &llm.model_name, &llm.effort]
-                .iter()
-                .all(|s| !s.trim().is_empty()),
-            "api-key, model-name and effort must be nonempty"
-        );
-        let path = llm.url.path().trim_end_matches('/');
-        let endpoint = if path.is_empty() {
+impl<'a> Model<'a> {
+    pub fn new(settings: &'a ModelSettings) -> Result<Self> {
+        let path = settings.model_url.path().trim_end_matches('/');
+        let endpoint_path = if path.is_empty() {
             "/v1/chat/completions".to_owned()
         } else if path.ends_with("/chat/completions") {
             path.to_owned()
         } else {
             format!("{path}/chat/completions")
         };
-        llm.url.set_path(&endpoint);
+        let mut endpoint = settings.model_url.clone();
+        endpoint.set_path(&endpoint_path);
         let client = Client::builder()
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(300))
             .build()?;
-        debug!(model = %llm.model_name, endpoint = %address(&llm.url), effort = %llm.effort, "Model configured");
+        debug!(model = %settings.model_name, endpoint = %address(&endpoint), effort = %settings.effort, "Model configured");
         Ok(Self {
             client,
-            settings: llm,
+            settings,
+            endpoint,
             json_object: Cell::new(true),
         })
     }
@@ -132,7 +107,7 @@ impl Model {
             debug!(attempt = retry + 1, body = %body, "Sending model request");
             let result = self
                 .client
-                .post(self.settings.url.clone())
+                .post(self.endpoint.clone())
                 .bearer_auth(&self.settings.api_key)
                 .json(&body)
                 .send();

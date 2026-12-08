@@ -14,6 +14,8 @@ import subprocess
 import tempfile
 from threading import Thread
 
+from run_config import read_model, write_config
+
 
 @dataclass
 class Case:
@@ -123,13 +125,16 @@ def serve(routes):
             thread.join()
 
 
-def run(case, binary, config):
+def run(case, binary, model):
     with tempfile.TemporaryDirectory() as temp, serve(case.routes) as (url, visits):
         output = Path(temp) / "records"
         query = "Save all Wetlands reports published in 2024, including the full field notes for each report."
-        result = subprocess.run([binary, "--llm-config", config, "--url", url, "--query", query,
-                                 "--output", output], capture_output=True, text=True,
-                                env=dict(os.environ, PATH=temp), timeout=600)
+        config = Path(temp) / "run.toml"
+        write_config(config, model, url=url, query=query, output=str(output))
+        result = subprocess.run(
+            [binary, "--config", config], capture_output=True, text=True,
+            env=dict(os.environ, PATH=temp), timeout=600,
+        )
         try:
             if case.incomplete:
                 assert result.returncode != 0 and "search incomplete" in result.stderr, result.stderr
@@ -154,14 +159,15 @@ def run(case, binary, config):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("target/release/dbsearcher"))
-    parser.add_argument("--llm-config", type=Path, required=True)
+    parser.add_argument("--config", type=Path, required=True, help="Run file supplying [llm]")
     scenarios = cases()
     parser.add_argument("--case", action="append", choices=[c.name for c in scenarios])
     args = parser.parse_args()
     selected = [c for c in scenarios if not args.case or c.name in args.case]
+    model = read_model(args.config)
     failures = []
     with ThreadPoolExecutor(max_workers=3) as pool:
-        jobs = [pool.submit(run, c, args.binary.resolve(), args.llm_config) for c in selected]
+        jobs = [pool.submit(run, c, args.binary.resolve(), model) for c in selected]
         for job in jobs:
             try:
                 job.result()

@@ -14,24 +14,24 @@ from threading import Thread
 from urllib.parse import urlsplit
 
 from catalog_e2e import catalog, QUERY, USER, PASSWORD
+from run_config import write_config
 
 
-def config(root, url):
-    path = root / "model.toml"
-    path.write_text(f'[llm]\nurl="{url}"\napi-key="fixture-api-key"\nmodel-name="fixture"\neffort="medium"\n')
-    return path
-
-
-def run(binary, config, url, output, *options, query=QUERY):
-    return subprocess.run([binary, "--llm-config", config, "--url", url, "--output", output,
-                           "--query", query, *options], capture_output=True, text=True, timeout=180,
-                          env=dict(os.environ, DBSEARCHER_USERNAME=USER, DBSEARCHER_PASSWORD=PASSWORD))
+def run(binary, model_url, url, output, *options, query=QUERY):
+    return subprocess.run(
+        [
+            binary, "--model-url", model_url, "--model-name", "fixture",
+            "--api-key", "fixture-api-key", "--effort", "medium",
+            "--url", url, "--output", output, "--query", query,
+            "--username", USER, "--password", PASSWORD, *options,
+        ],
+        capture_output=True, text=True, timeout=180,
+    )
 
 
 def archives(binary, root, chromium, single_file):
     with catalog() as server:
         url = f"http://127.0.0.1:{server.server_port}"
-        model = config(root, url)
         for case in ("missing", "permission", "failed", "login", "success"):
             program = root / case
             if case == "success":
@@ -41,7 +41,7 @@ def archives(binary, root, chromium, single_file):
                 program.write_text("#!/bin/sh\n" + body + "\n")
                 program.chmod(0o644 if case == "permission" else 0o755)
             output = root / ("output-" + case)
-            result = run(binary, model, url, output, "--single-file", program, "--chromium", chromium)
+            result = run(binary, url, url, output, "--single-file", program, "--chromium", chromium)
             assert result.returncode == 0 and "Records matched: 2" in result.stdout, result.stderr
             assert "Chromium failed" not in result.stderr and 'tool{name="render"}' not in result.stderr
             for title in ("River Census", "Marsh Census"):
@@ -235,6 +235,20 @@ def inline_snapshots(binary, root, model, url):
     assert not (limited / "Second record").exists()
     print("PASS archive and snapshot respect the record limit", flush=True)
 
+    run_file = root / "capture.toml"
+    write_config(
+        run_file,
+        {"url": model, "model-name": "fixture", "api-key": "fixture-api-key", "effort": "medium"},
+        url=url, query="Save one record", output="config-output",
+        **{"single-file": "./inline-capture"},
+    )
+    result = subprocess.run(
+        [binary, "--config", run_file], capture_output=True, text=True, timeout=180
+    )
+    assert result.returncode == 0, result.stderr
+    assert (root / "config-output" / "First record" / "page.html").is_file()
+    print("PASS configuration-relative output and SingleFile executable", flush=True)
+
 
 def browsing(binary, root, chromium, single_file):
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
@@ -242,7 +256,6 @@ def browsing(binary, root, chromium, single_file):
         thread.start()
         try:
             base = f"http://127.0.0.1:{server.server_port}"
-            model = config(root, base)
             server.pid_file = root / "browser.pid"
             wrapper = root / "browser"
             wrapper.write_text(f'#!/bin/sh\necho $$ > {shlex.quote(str(server.pid_file))}\n'
@@ -252,7 +265,7 @@ def browsing(binary, root, chromium, single_file):
                 server.mode, server.errors = mode, []
                 program = root / "absent-chromium" if mode == "missing" else wrapper
                 output = root / ("browser-" + mode)
-                result = run(binary, model, base, output, "--chromium", program)
+                result = run(binary, base, base, output, "--chromium", program)
                 assert not server.errors, server.errors
                 assert (output / "Other report" / "metadata.json").is_file(), result.stderr
                 if mode == "missing":
@@ -265,7 +278,7 @@ def browsing(binary, root, chromium, single_file):
                 assert result.stderr.count("Chromium failed; falling back") == int(mode == "crash"), result.stderr
                 print(f"PASS Chromium {mode}", flush=True)
             output = root / "mixed"
-            result = run(binary, model, base + "/mixed", output, "--chromium", chromium)
+            result = run(binary, base, base + "/mixed", output, "--chromium", chromium)
             assert result.returncode == 0 and not server.errors, (server.errors, result.stderr)
             for name in ("one", "two"):
                 record = json.loads((output / f"Detail {name}" / "metadata.json").read_text())
@@ -275,7 +288,7 @@ def browsing(binary, root, chromium, single_file):
 
             # Only the fixture proxy can serve this host. A loopback catalog would bypass Chromium's proxy.
             output = root / "proxied"
-            result = run(binary, model, "http://catalog.invalid/app", output, "--proxy", base,
+            result = run(binary, base, "http://catalog.invalid/app", output, "--proxy", base,
                          "--chromium", chromium, "--single-file", single_file, "--verbose")
             assert result.returncode == 0 and not server.errors, (server.errors, result.stderr)
             assert "Chromium failed" not in result.stderr, result.stderr
@@ -285,13 +298,13 @@ def browsing(binary, root, chromium, single_file):
                 assert "Eighteen reeds" in (output / "Rendered report" / filename).read_text()
             print("PASS HTTP, Chromium and SingleFile through an HTTP proxy", flush=True)
 
-            inline_snapshots(binary, root, model, base + "/inline")
+            inline_snapshots(binary, root, base, base + "/inline")
             output = root / "backtrack"
-            result = run(binary, model, base + "/walk/0", output, "--chromium", chromium)
+            result = run(binary, base, base + "/walk/0", output, "--chromium", chromium)
             assert result.returncode == 0 and (output / "Level 0" / "content.html").is_file(), result.stderr
             assert " WARN " not in result.stderr
             server.mode = "stalled"
-            result = run(binary, model, base + "/walk/0", root / "stalled", "--chromium", chromium)
+            result = run(binary, base, base + "/walk/0", root / "stalled", "--chromium", chromium)
             assert result.returncode != 0 and "same page state three times" in result.stderr, result.stderr
             print("PASS backtracking through three visited pages and detection of a stalled control", flush=True)
         finally:

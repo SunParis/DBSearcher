@@ -11,6 +11,8 @@ import tempfile
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
+from run_config import read_model, write_config
+
 QUERY = "Collect every Wetlands report published in 2024. Save the complete report and both dates."
 USER = "catalog-reader"
 PASSWORD = "fixture-credential"
@@ -208,24 +210,29 @@ def catalog():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("target/debug/dbsearcher"))
-    parser.add_argument("--llm-config", type=Path, help="Use a real model in place of the fixture model")
+    parser.add_argument("--config", type=Path, help="Use the [llm] table from this run file")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp, catalog() as server:
         base = f"http://127.0.0.1:{server.server_port}"
-        config = Path(temp) / "model.toml"
-        config.write_text(f'[llm]\nurl="{base}"\napi-key="fixture-api-key"\nmodel-name="fixture"\neffort="medium"\n')
+        config = Path(temp) / "run.toml"
+        model = read_model(args.config) if args.config else {
+            "url": base, "api-key": "fixture-api-key", "model-name": "fixture", "effort": "medium"
+        }
+        write_config(
+            config, model, url=base, query=QUERY, output="new/records",
+            username=USER, password=PASSWORD, verbose=True,
+        )
         output = Path(temp) / "new" / "records"
-        command = [args.binary.resolve(), "--llm-config", args.llm_config or config,
-                   "--url", base, "--query", QUERY, "--output", output]
-        env = dict(os.environ, DBSEARCHER_USERNAME=USER, DBSEARCHER_PASSWORD=PASSWORD)
+        command = [args.binary.resolve(), "--config", config]
+        env = os.environ.copy()
         # Exercise HTTP navigation with no browser or desktop available.
         env["PATH"] = temp
         for variable in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
             env.pop(variable, None)
-        run = subprocess.run([*command, "--verbose"], env=env, capture_output=not args.llm_config, text=True)
+        run = subprocess.run(command, env=env, capture_output=not args.config, text=True)
         assert not server.errors, server.errors
         assert run.returncode == 0, run.stderr
-        if not args.llm_config:
+        if not args.config:
             assert server.failures == 10
             assert "retry=10 max_retries=10" in run.stderr
             assert "Sending catalog request" in run.stderr and "status=200" in run.stderr
@@ -256,14 +263,20 @@ def main():
             assert f"Full field observations for {title}." in html
             assert "Other services" not in html
         print("Verified both complete records and both timestamp types.")
-        if not args.llm_config:
+        if not args.config:
             discovery_output = Path(temp) / "discovery"
             server.reject_format = True
             browser = Path(temp) / "failing-chromium"
             browser.write_text("#!/bin/sh\nexit 1\n")
             browser.chmod(0o755)
-            discovery = [args.binary.resolve(), "--llm-config", config, "--url", base + "/directory",
-                         "--query", QUERY, "--output", discovery_output, "--chromium", browser]
+            flags = [
+                args.binary.resolve(), "--model-url", base, "--api-key", "fixture-api-key",
+                "--model-name", "fixture", "--effort", "medium", "--query", QUERY,
+            ]
+            discovery = [
+                *flags, "--url", base + "/directory", "--output", discovery_output,
+                "--chromium", browser,
+            ]
             found = subprocess.run([*discovery, "--verbose"], env=env, capture_output=True, text=True)
             assert found.returncode == 0 and "Records matched: 1" in found.stdout, found.stderr
             assert (discovery_output / "Marsh Census" / "content.html").is_file()
@@ -276,8 +289,7 @@ def main():
             print("Verified JSON mode negotiation, source search misses and recovery on an unchanged HTTP shell.")
             for path, expected in [("/shell", set()), ("/partial", {"Marsh Census"})]:
                 branch_output = Path(temp) / path[1:]
-                branch = [args.binary.resolve(), "--llm-config", config, "--url", base + path,
-                          "--query", QUERY, "--output", branch_output]
+                branch = [*flags, "--url", base + path, "--output", branch_output]
                 if path == "/partial":
                     branch.append("--verbose")
                 run = subprocess.run(branch, env=env, capture_output=True, text=True)

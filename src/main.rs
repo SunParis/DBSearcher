@@ -10,10 +10,9 @@ mod model;
 use std::{process::ExitCode, time::Instant};
 
 use anyhow::Result;
-use clap::Parser;
 
 fn main() -> Result<ExitCode> {
-    let args = config::Args::parse();
+    let args = config::Args::load()?;
     diagnostics::init(args.verbose)?;
     let start = Instant::now();
     let summary = match run(&args) {
@@ -37,10 +36,9 @@ fn main() -> Result<ExitCode> {
 }
 
 fn run(args: &config::Args) -> Result<agent::Summary> {
-    args.validate()?;
     tracing::info!(catalog = %diagnostics::address(&args.url), proxy = args.proxy.is_some(),
         login_available = args.username.is_some(), "Starting catalog search");
-    let model = model::Model::open(&args.llm_config)?;
+    let model = model::Model::new(&args.llm)?;
     let archive = archive::Archive::open(&args.output)?;
     let mut catalog = catalog::Catalog::new(args)?;
     agent::search(args, &model, &mut catalog, &archive)
