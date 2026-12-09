@@ -94,7 +94,6 @@ pub struct Field {
 pub struct Record {
     pub title: String,
     pub content: Vec<u32>,
-    pub attachment_links: Option<Vec<u32>>,
     pub categories: Vec<String>,
     pub timestamps: Vec<Timestamp>,
     pub evidence: String,

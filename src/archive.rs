@@ -149,7 +149,6 @@ mod tests {
         let record = Record {
             title: "../First: edition".into(),
             content: vec![2],
-            attachment_links: None,
             categories: vec![],
             timestamps: vec![],
             evidence: "exact title".into(),

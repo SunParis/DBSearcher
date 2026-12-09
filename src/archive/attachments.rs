@@ -10,14 +10,16 @@ use anyhow::{Context, Result, ensure};
 use percent_encoding::percent_decode_str;
 use reqwest::header::{CONTENT_DISPOSITION, CONTENT_TYPE, HeaderMap};
 use scraper::Html;
+use serde::Deserialize;
+use serde_json::json;
 use tempfile::NamedTempFile;
 use tracing::{debug, info, warn};
 use url::Url;
 
 use super::directory_name;
-use crate::{catalog::Catalog, diagnostics::address};
+use crate::{catalog::Catalog, diagnostics::address, model::Model};
 
-const FORMATS: &[(&str, &str)] = &[
+const FILENAME_EXTENSIONS: &[(&str, &str)] = &[
     ("pdf", "application/pdf"),
     ("txt", "text/plain"),
     ("csv", "text/csv"),
@@ -34,47 +36,61 @@ const FORMATS: &[(&str, &str)] = &[
     ("ods", "application/vnd.oasis.opendocument.spreadsheet"),
     ("png", "image/png"),
     ("jpg", "image/jpeg"),
-    ("jpeg", "image/jpeg"),
     ("webp", "image/webp"),
     ("gif", "image/gif"),
     ("js", "text/javascript"),
-    ("mjs", "text/javascript"),
-    ("cjs", "text/javascript"),
 ];
 
-pub fn expand<'a>(
+#[derive(Deserialize)]
+struct AttachmentSelection {
+    attachment_links: Vec<usize>,
+}
+
+pub fn expand(
+    model: &Model,
     catalog: &Catalog,
     record: &Path,
-    html: &str,
-    selected: impl Iterator<Item = &'a Url>,
-) {
-    let selected: HashSet<_> = selected.collect();
-    if selected.is_empty() {
-        return;
-    }
-    let folder = record.join("attachments");
-    let completed = match completed_links(&folder) {
-        Ok(completed) => completed,
-        Err(error) => {
-            warn!(record = %record.display(), %error, "Could not open attachment directory");
-            return;
-        }
-    };
-    let fragment = Html::parse_fragment(html);
-    let mut seen = HashSet::new();
-    let anchors = fragment
+    source: &Url,
+) -> Result<HashSet<Url>> {
+    let html = fs::read_to_string(record.join("content.html")).context("reading archived HTML")?;
+    let document = Html::parse_document(&html);
+    let anchors: Vec<_> = document
         .root_element()
         .descendent_elements()
-        .filter(|e| e.value().name() == "a" && e.attr("href").is_some());
-    for (index, anchor) in anchors.enumerate() {
-        let slot = index + 1;
-        // Page capture has already resolved href against the document's base URL.
-        let Ok(mut url) = Url::parse(anchor.attr("href").unwrap()) else {
-            continue;
-        };
-        if !selected.contains(&url) {
+        .filter(|e| e.value().name() == "a" && e.attr("href").is_some())
+        .collect();
+    let links: Vec<_> = anchors
+        .iter()
+        .enumerate()
+        .map(|(index, anchor)| json!({"id": index + 1, "href": anchor.attr("href")}))
+        .collect();
+    let selection: AttachmentSelection = model.decide(
+        "attachments",
+        include_str!("attachments.txt"),
+        &json!({"source_url": source, "html": html, "links": links}),
+    )?;
+    let folder = record.join("attachments");
+    let completed = completed_links(&folder)?;
+    let mut attachment_urls = HashSet::new();
+    let mut seen = HashSet::new();
+    debug!(record = %record.display(), link_ids = ?selection.attachment_links, "Model selected record attachments");
+    let mut selected = HashSet::new();
+    for id in selection.attachment_links {
+        match id.checked_sub(1).and_then(|index| anchors.get(index)) {
+            Some(anchor) => {
+                selected.insert(anchor.attr("href").unwrap());
+            }
+            None => warn!(id, record = %record.display(), "Unknown attachment link ID"),
+        }
+    }
+    for (index, anchor) in anchors.iter().enumerate() {
+        let href = anchor.attr("href").unwrap();
+        if !selected.contains(href) {
             continue;
         }
+        let slot = index + 1;
+        let mut url = source.join(href)?;
+        attachment_urls.insert(url.clone());
         url.set_fragment(None);
         if !seen.insert(url.clone()) || completed.contains(&slot) {
             continue;
@@ -86,11 +102,14 @@ pub fn expand<'a>(
             .or_else(|| extension(label.trim()).map(|_| label.trim()));
         match save(catalog, &folder, slot, &url, hint) {
             Ok(Some(path)) => info!(path = %path.display(), "Saved attachment"),
-            Ok(None) => debug!(url = %address(&url), "Skipped unsupported attachment"),
+            Ok(None) => {
+                warn!(url = %address(&url), "Attachment request returned an unexpected HTML page")
+            }
             Err(error) => warn!(record = %record.display(), url = %address(&url),
                 reason = %format_args!("{error:#}"), "Attachment download failed"),
         }
     }
+    Ok(attachment_urls)
 }
 
 /// Link positions in the immutable fragment distinguish equal remote filenames.
@@ -121,14 +140,6 @@ fn extension(name: &str) -> Option<&str> {
         .extension()?
         .to_str()
         .filter(|ext| !ext.is_empty() && ext.bytes().all(|byte| byte.is_ascii_alphanumeric()))
-}
-
-fn media_type(name: &str) -> Option<&'static str> {
-    let ext = extension(name)?;
-    FORMATS
-        .iter()
-        .find(|(e, _)| ext.eq_ignore_ascii_case(e))
-        .map(|(_, mime)| *mime)
 }
 
 fn url_name(url: &Url) -> Option<String> {
@@ -174,19 +185,27 @@ fn response_filename(headers: &HeaderMap, hint: Option<&str>) -> Option<String> 
     };
     let filename = disposition_name(headers);
     if let Some(name) = filename.as_deref().or(hint) {
-        let expected = media_type(name)?;
-        if matches!(mime, "" | "application/octet-stream")
-            || mime == expected
-            || (mime == "text/plain" && expected == "text/javascript")
+        let basename = name.rsplit(['/', '\\']).next()?;
+        // A redirect to a sign-in page can succeed with HTTP 200.
+        if filename.is_none()
+            && matches!(mime, "text/html" | "application/xhtml+xml")
+            && extension(basename).is_some_and(|ext| {
+                !matches!(ext.to_ascii_lowercase().as_str(), "html" | "htm" | "xhtml")
+            })
         {
-            let basename = name.rsplit(['/', '\\']).next()?;
-            let (stem, ext) = basename.rsplit_once('.')?;
-            return Some(format!("{}.{}", directory_name(stem), ext));
+            return None;
         }
-        return None;
+        return Some(match basename.rsplit_once('.') {
+            Some((stem, ext)) if extension(basename).is_some() && ext.len() <= 32 => {
+                format!("{}.{}", directory_name(stem), ext)
+            }
+            _ => directory_name(basename),
+        });
     }
-    let (ext, _) = FORMATS.iter().find(|(_, t)| *t == mime)?;
-    Some(format!("attachment.{ext}"))
+    Some(match FILENAME_EXTENSIONS.iter().find(|(_, t)| *t == mime) {
+        Some((ext, _)) => format!("attachment.{ext}"),
+        None => "attachment".to_owned(),
+    })
 }
 
 fn save(
@@ -196,12 +215,15 @@ fn save(
     url: &Url,
     hint: Option<&str>,
 ) -> Result<Option<PathBuf>> {
-    let path_name = url_name(url);
-    let hint = [hint, path_name.as_deref()]
-        .into_iter()
-        .flatten()
-        .find(|name| extension(name).is_some());
     let mut response = catalog.attachment(url)?;
+    let path_name = url_name(response.url());
+    let original_name = url_name(url);
+    let hint = hint.or_else(|| {
+        [path_name.as_deref(), original_name.as_deref()]
+            .into_iter()
+            .flatten()
+            .find(|name| extension(name).is_some())
+    });
     let Some(name) = response_filename(response.headers(), hint) else {
         return Ok(None);
     };

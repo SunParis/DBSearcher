@@ -36,7 +36,7 @@ The starting URL can be a listing, form, detail page or JSON endpoint. DBSearche
 - For form login, supply both `username` and `password` in the file or both `--username` and `--password` as flags.
 - The model service must support OpenAI-compatible Chat Completions, `reasoning_effort` and JSON text replies. A bare host uses `/v1/chat/completions`. A base path gains `/chat/completions`. A full endpoint is also accepted.
 - A model request gets an initial attempt and up to **10 retries** for connection or transfer failures, HTTP 408, 429 or 5xx. Backoff grows from one to sixteen seconds unless the service supplies a numeric `Retry-After`. The client sets no output token limit.
-- The client requests JSON object mode for planning and inspection. If the endpoint rejects the format parameter, the client uses text replies for the rest of the run. It accepts a short explanation before a single JSON decision. An incomplete or ambiguous decision triggers a correction request.
+- The client requests JSON object mode for planning, inspection and attachment review. If the endpoint rejects the format parameter, the client uses text replies for the rest of the run. It accepts a short explanation before a single JSON decision. An incomplete or ambiguous decision triggers a correction request.
 
 ## Diagnostics
 
@@ -68,9 +68,9 @@ A completed search prints the match and page counts and exits successfully, incl
 
 ### Optional attachments
 
-Attachment downloads are off by default. Set `expand-attachments = true` above `[llm]` in the run file, or add `--expand-attachments` in flag mode. During archive review, the model identifies supporting files for each entry from its headings, captions, link labels and surrounding text. For example, it can select “Sheet B” in a census report and leave a reference to a previous census in the bibliography. A `download` attribute provides a clue. The model chooses which links to request.
+Attachment downloads are off by default. Set `expand-attachments = true` above `[llm]` in the run file, or add `--expand-attachments` in flag mode. After saving an entry, DBSearcher sends its `content.html` and numbered links to the model. The model identifies attachments from the surrounding text and requests them by link ID. An entry can link directly to a separate file host or reach it through an HTTP redirect. The catalog proxy applies to downloads, and the cookie store selects cookies for each destination.
 
-DBSearcher downloads selected same-origin HTTP(S) links using the catalog session and proxy. It supports PDF, TXT, CSV, TSV, DOCX, XLSX, ODT, ODS, PNG, JPEG, GIF, WebP and JavaScript source files (`.js`, `.mjs`, `.cjs`). The downloader saves scripts as ordinary files without executing them. The model retains references to files identified as security vulnerability reproducers or exploits. Browser controls can reveal links, but a button that transfers a file without exposing a link is outside the current download path.
+The downloader saves the selected files as bytes, including scripts and files with unfamiliar extensions. The model keeps identified exploit payloads and security vulnerability reproducers as references in the record. Browser controls can reveal links before capture. Attachment review uses the HTTP(S) links present in the archived entry.
 
 Each file goes under `<record>/attachments/`. Its numeric prefix identifies the link position in the selected HTML, so two files named `notes.csv` can coexist. The response can supply a filename for a URL such as `/files/17`. A failed transfer logs a warning. A later run on the same capture can fill in the missing file and reuse completed downloads.
 

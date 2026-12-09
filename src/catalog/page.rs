@@ -207,16 +207,6 @@ impl Page {
             .join("\n"))
     }
 
-    pub fn contains_link(&self, selection: &[u32], link: u32) -> bool {
-        self.links.contains_key(&link)
-            && self.ranges.get(&link).is_some_and(|child| {
-                selection
-                    .iter()
-                    .filter_map(|id| self.ranges.get(id))
-                    .any(|parent| parent.start <= child.start && child.end <= parent.end)
-            })
-    }
-
     fn capture(&mut self, element: ElementRef<'_>, depth: usize) -> Result<()> {
         ensure!(
             depth < 512,

@@ -13,7 +13,7 @@ use std::{collections::HashSet, sync::Arc};
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{
     Method, Proxy,
-    blocking::{Client, Response},
+    blocking::{Client, RequestBuilder, Response},
     header::CONTENT_TYPE,
     redirect::Policy,
 };
@@ -30,6 +30,7 @@ pub use page::Page;
 
 pub struct Catalog {
     client: Client,
+    attachment_client: Option<Client>,
     cookies: Arc<reqwest_cookie_store::CookieStoreMutex>,
     browser: Option<Browser>,
     cookies_before_http: Option<Vec<serde_json::Value>>,
@@ -41,32 +42,47 @@ pub struct Catalog {
 impl Catalog {
     pub fn new(args: &Args) -> Result<Self> {
         let origin = args.url.origin();
-        let scope = origin.clone();
-        // Check every hop, including 307/308 redirects that would replay a login body.
-        let policy = Policy::custom(move |attempt| {
-            if attempt.url().origin() != scope || validate_http(attempt.url()).is_err() {
-                attempt.error("catalog redirect left the configured origin")
-            } else if attempt.previous().len() >= 10 {
-                attempt.error("too many catalog redirects")
-            } else {
-                attempt.follow()
-            }
-        });
         let cookies = Arc::new(reqwest_cookie_store::CookieStoreMutex::default());
-        let mut client = Client::builder()
-            .cookie_provider(cookies.clone())
-            .redirect(policy)
-            .timeout(Duration::from_secs(60))
-            .user_agent(concat!("DBSearcher/", env!("CARGO_PKG_VERSION")));
-        if let Some(proxy) = &args.proxy {
-            client = client.proxy(Proxy::all(proxy.as_str())?);
-        }
+        let build_client = |scope: Option<url::Origin>| -> Result<Client> {
+            // Catalog redirects can replay a login POST. Attachment requests only use GET.
+            let send_referer = scope.is_some();
+            let policy = Policy::custom(move |attempt| {
+                if validate_http(attempt.url()).is_err() {
+                    attempt.error("invalid HTTP redirect target")
+                } else if scope
+                    .as_ref()
+                    .is_some_and(|origin| *origin != attempt.url().origin())
+                {
+                    attempt.error("catalog redirect left the configured origin")
+                } else if attempt.previous().len() >= 10 {
+                    attempt.error("too many redirects")
+                } else {
+                    attempt.follow()
+                }
+            });
+            let mut client = Client::builder()
+                .cookie_provider(cookies.clone())
+                .redirect(policy)
+                .referer(send_referer)
+                .timeout(Duration::from_secs(60))
+                .user_agent(concat!("DBSearcher/", env!("CARGO_PKG_VERSION")));
+            if let Some(proxy) = &args.proxy {
+                client = client.proxy(Proxy::all(proxy.as_str())?);
+            }
+            Ok(client.build()?)
+        };
+        let client = build_client(Some(origin.clone()))?;
+        let attachment_client = args
+            .expand_attachments
+            .then(|| build_client(None))
+            .transpose()?;
         let browser_unavailable = !Browser::available(&args.chromium);
         if browser_unavailable {
             info!(executable = %args.chromium.display(), "Chromium unavailable; using HTTP catalog tools");
         }
         Ok(Self {
-            client: client.build()?,
+            client,
+            attachment_client,
             cookies,
             browser: None,
             cookies_before_http: None,
@@ -172,7 +188,12 @@ impl Catalog {
     }
 
     pub fn attachment(&self, url: &Url) -> Result<Response> {
-        self.send(Method::GET, url.clone(), &[])
+        validate_http(url)?;
+        let client = self
+            .attachment_client
+            .as_ref()
+            .context("attachment downloads are disabled")?;
+        Self::execute(client.get(url.clone()), &Method::GET, url)
     }
 
     pub fn act(&self, action: &Action, page: &Page, args: &Args) -> Result<Page> {
@@ -226,14 +247,18 @@ impl Catalog {
         if method == Method::GET && !fields.is_empty() {
             url.query_pairs_mut().extend_pairs(fields);
         }
-        let target = address(&url);
+        let request = if method == Method::POST {
+            self.client.post(url.clone()).form(fields)
+        } else {
+            self.client.get(url.clone())
+        };
+        Self::execute(request, &method, &url)
+    }
+
+    fn execute(request: RequestBuilder, method: &Method, url: &Url) -> Result<Response> {
+        let target = address(url);
         debug!(%method, url = %target, "Sending catalog request");
         let start = Instant::now();
-        let request = if method == Method::POST {
-            self.client.post(url).form(fields)
-        } else {
-            self.client.get(url)
-        };
         let response = request
             .send()
             .map_err(reqwest::Error::without_url)

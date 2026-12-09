@@ -140,13 +140,17 @@ pub fn search(
                 })?;
                 if records.insert(path.clone()) {
                     println!("Record: {}", path.display());
-                }
-                if args.expand_attachments
-                    && let Some(links) = &record.attachment_links
-                {
-                    debug!(record = %path.display(), link_ids = ?links, "Model selected record attachments");
-                    let selected = links.iter().filter_map(|id| page.links.get(id));
-                    attachments::expand(catalog, &path, html, selected);
+                    if args.expand_attachments {
+                        match attachments::expand(model, catalog, &path, &page.url) {
+                            Ok(files) => {
+                                pending.retain(|(url, _, _)| !files.contains(url));
+                                scheduled.extend(files);
+                            }
+                            Err(error) => {
+                                warn!(record = %path.display(), reason = %format_args!("{error:#}"), "Attachment review failed")
+                            }
+                        }
+                    }
                 }
                 saved.push((path, html.as_str()));
                 if plan.limit == Some(records.len()) {
