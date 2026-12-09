@@ -37,6 +37,9 @@ const FORMATS: &[(&str, &str)] = &[
     ("jpeg", "image/jpeg"),
     ("webp", "image/webp"),
     ("gif", "image/gif"),
+    ("js", "text/javascript"),
+    ("mjs", "text/javascript"),
+    ("cjs", "text/javascript"),
 ];
 
 pub fn expand<'a>(
@@ -162,10 +165,20 @@ fn response_filename(headers: &HeaderMap, hint: Option<&str>) -> Option<String> 
         .as_ref()
         .map(mime::Mime::essence_str)
         .unwrap_or("");
+    let mime = match mime {
+        "application/javascript"
+        | "application/x-javascript"
+        | "application/ecmascript"
+        | "text/ecmascript" => "text/javascript",
+        other => other,
+    };
     let filename = disposition_name(headers);
     if let Some(name) = filename.as_deref().or(hint) {
         let expected = media_type(name)?;
-        if matches!(mime, "" | "application/octet-stream") || mime == expected {
+        if matches!(mime, "" | "application/octet-stream")
+            || mime == expected
+            || (mime == "text/plain" && expected == "text/javascript")
+        {
             let basename = name.rsplit(['/', '\\']).next()?;
             let (stem, ext) = basename.rsplit_once('.')?;
             return Some(format!("{}.{}", directory_name(stem), ext));
@@ -188,9 +201,6 @@ fn save(
         .into_iter()
         .flatten()
         .find(|name| extension(name).is_some());
-    if hint.is_some_and(|name| media_type(name).is_none()) {
-        return Ok(None);
-    }
     let mut response = catalog.attachment(url)?;
     let Some(name) = response_filename(response.headers(), hint) else {
         return Ok(None);
@@ -206,5 +216,42 @@ fn save(
         Ok(_) => Ok(Some(path)),
         Err(e) if e.error.kind() == ErrorKind::AlreadyExists => Ok(Some(path)),
         Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn javascript_download_names_follow_the_response_and_link() {
+        let mut headers = HeaderMap::new();
+        for (mime, hint, expected) in [
+            ("text/javascript", None, Some("attachment.js")),
+            (
+                "application/javascript; charset=utf-8",
+                Some("chart.mjs"),
+                Some("chart.mjs"),
+            ),
+            ("text/plain", Some("chart.js"), Some("chart.js")),
+            (
+                "application/octet-stream",
+                Some("chart.cjs"),
+                Some("chart.cjs"),
+            ),
+            ("text/html", Some("chart.js"), None),
+        ] {
+            headers.insert(CONTENT_TYPE, mime.parse().unwrap());
+            assert_eq!(response_filename(&headers, hint).as_deref(), expected);
+        }
+        headers.insert(CONTENT_TYPE, "application/octet-stream".parse().unwrap());
+        headers.insert(
+            CONTENT_DISPOSITION,
+            "attachment; filename=chart.js".parse().unwrap(),
+        );
+        assert_eq!(
+            response_filename(&headers, Some("file.php")).as_deref(),
+            Some("chart.js")
+        );
     }
 }

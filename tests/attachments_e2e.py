@@ -21,6 +21,7 @@ PAGE = """<head><base href="/assets/"></head><body>
 <a download="notes.txt" href="19" aria-label="Field notes"></a>
 <a href="test.js">test.js</a></section></article></body>"""
 QUERY = "Archive the Marsh Census and River Census entries with their complete contents."
+SCRIPT = "// River census – field units\r\nexport const units = 'metres';\r\n"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -61,6 +62,8 @@ class Handler(BaseHTTPRequestHandler):
                 ])
         elif path == "/assets/19":
             self.respond("Logged observations", "application/octet-stream")
+        elif path == "/assets/test.js":
+            self.respond(SCRIPT, "application/javascript; charset=utf-8")
         else:
             self.send_error(404)
 
@@ -129,7 +132,10 @@ def check(binary, config, root, server, live):
         assert [f.read_text() for f in (river / "attachments").glob("*-notes.txt")] == [
             "Logged observations"
         ]
-        expected = {"/assets/17": 1, "/assets/18": 1 if live else 2, "/assets/19": 1}
+        scripts = list((river / "attachments").glob("*-test.js"))
+        assert len(scripts) == 1 and scripts[0].read_bytes() == SCRIPT.encode()
+        assert scripts[0].stat().st_mode & 0o111 == 0
+        expected = {"/assets/17": 1, "/assets/18": 1 if live else 2, "/assets/19": 1, "/assets/test.js": 1}
         assert server.requests == expected, server.requests
         if not live:
             run(page, output, True)

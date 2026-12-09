@@ -31,7 +31,7 @@ pub struct Args {
         value_name = "EXECUTABLE", help = format!("Add a page.html snapshot using SingleFile [default executable: {SINGLE_FILE_EXECUTABLE}]"))]
     #[serde(default, deserialize_with = "single_file_setting")]
     pub single_file: Option<PathBuf>,
-    /// Download document, spreadsheet and image attachments found in each archived record.
+    /// Save supported attachments selected by the model, including JavaScript source files.
     #[arg(long)]
     #[serde(default)]
     pub expand_attachments: bool,
