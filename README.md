@@ -70,7 +70,7 @@ A completed search prints the match and page counts and exits successfully, incl
 
 Attachment downloads are off by default. Set `expand-attachments = true` above `[llm]` in the run file, or add `--expand-attachments` in flag mode. After saving an entry, DBSearcher sends its `content.html` and numbered links to the model. The model identifies attachments from the surrounding text and requests them by link ID. An entry can link directly to a separate file host or reach it through an HTTP redirect. The catalog proxy applies to downloads, and the cookie store selects cookies for each destination.
 
-The downloader saves the selected files as bytes, including scripts and files with unfamiliar extensions. The model keeps identified exploit payloads and security vulnerability reproducers as references in the record. Browser controls can reveal links before capture. Attachment review uses the HTTP(S) links present in the archived entry.
+The downloader saves the selected files as bytes, including scripts and files with unfamiliar extensions. Browser controls can reveal links before capture. Attachment review uses the HTTP(S) links present in the archived entry.
 
 Each file goes under `<record>/attachments/`. Its numeric prefix identifies the link position in the selected HTML, so two files named `notes.csv` can coexist. The response can supply a filename for a URL such as `/files/17`. A failed transfer logs a warning. A later run on the same capture can fill in the missing file and reuse completed downloads.
 
