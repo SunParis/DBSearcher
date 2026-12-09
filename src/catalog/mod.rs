@@ -171,6 +171,10 @@ impl Catalog {
         self.fetch(Method::GET, url.clone(), &[])
     }
 
+    pub fn attachment(&self, url: &Url) -> Result<Response> {
+        self.send(Method::GET, url.clone(), &[])
+    }
+
     pub fn act(&self, action: &Action, page: &Page, args: &Args) -> Result<Page> {
         let submission = forms::submission(page, action, args)?;
         self.fetch(submission.method, submission.url, &submission.fields)

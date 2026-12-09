@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use tracing::{debug, info, info_span, warn};
 
 use crate::{
-    archive::{Archive, SingleFile},
+    archive::{Archive, SingleFile, attachments},
     catalog::Catalog,
     config::Args,
     diagnostics::address,
@@ -140,6 +140,13 @@ pub fn search(
                 })?;
                 if records.insert(path.clone()) {
                     println!("Record: {}", path.display());
+                }
+                if args.expand_attachments
+                    && let Some(links) = &record.attachment_links
+                {
+                    debug!(record = %path.display(), link_ids = ?links, "Model selected record attachments");
+                    let selected = links.iter().filter_map(|id| page.links.get(id));
+                    attachments::expand(catalog, &path, html, selected);
                 }
                 saved.push((path, html.as_str()));
                 if plan.limit == Some(records.len()) {

@@ -1,4 +1,5 @@
 //! Publish each record as one complete directory, including on concurrent runs.
+pub mod attachments;
 mod single_file;
 pub use single_file::SingleFile;
 
@@ -148,6 +149,7 @@ mod tests {
         let record = Record {
             title: "../First: edition".into(),
             content: vec![2],
+            attachment_links: None,
             categories: vec![],
             timestamps: vec![],
             evidence: "exact title".into(),

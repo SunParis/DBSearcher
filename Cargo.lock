@@ -370,6 +370,8 @@ dependencies = [
  "cookie_store",
  "ego-tree",
  "html5ever",
+ "mime",
+ "percent-encoding",
  "reqwest",
  "reqwest_cookie_store",
  "rustix",

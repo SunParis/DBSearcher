@@ -1,7 +1,7 @@
 //! Let the model inspect a single observation and act on each tool result.
 use std::time::Instant;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::{debug, info, info_span, warn};
@@ -24,7 +24,11 @@ pub struct Inspection {
 }
 
 /// Validate page references before accepting any part of a proposal.
-fn selection(reply: &Value, page: &Page) -> Result<(Decision, Vec<String>)> {
+fn selection(
+    reply: &Value,
+    page: &Page,
+    expand_attachments: bool,
+) -> Result<(Decision, Vec<String>)> {
     let decision = match Decision::deserialize(reply) {
         Ok(decision) => decision,
         Err(error) => {
@@ -59,6 +63,19 @@ fn selection(reply: &Value, page: &Page) -> Result<(Decision, Vec<String>)> {
             "a record needs a title, content references, and match evidence"
         );
         html.push(page.extract(&record.content)?);
+        if expand_attachments {
+            let links = record
+                .attachment_links
+                .as_ref()
+                .context("return attachment_links for each record, using [] when there are none")?;
+            for id in links {
+                ensure!(
+                    page.contains_link(&record.content, *id),
+                    "attachment #{id} must be a same-origin link inside the selected content of {}",
+                    record.title
+                );
+            }
+        }
     }
     Ok((decision, html))
 }
@@ -79,6 +96,7 @@ pub fn inspect(
     input["sources"] = serde_json::to_value(&page.sources)?;
     let rendered = page.generation.is_some();
     input["rendered"] = json!(rendered);
+    input["expand_attachments"] = json!(args.expand_attachments);
     input["script_shell"] = json!(page.script_shell);
     input["external_script_count"] = json!(page.external_scripts);
     input["available_link_ids"] = json!(page.links.keys().collect::<Vec<_>>());
@@ -93,7 +111,7 @@ pub fn inspect(
         input["http_fallback"] = json!(http_fallback);
         input["feed_url"] = json!(feed);
         let reply: Value = model.decide("inspection", include_str!("inspect.txt"), &input)?;
-        let (decision, html) = match selection(&reply, page) {
+        let (decision, html) = match selection(&reply, page, args.expand_attachments) {
             Ok(selection) => selection,
             Err(error) => {
                 invalid_replies += 1;

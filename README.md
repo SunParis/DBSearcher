@@ -58,11 +58,21 @@ books/
     content.html
     metadata.json
     page.html       # Optional SingleFile snapshot
+    attachments/    # Optional files selected by the model
+      2-field notes.csv
 ```
 
 Open `content.html` for the selected text, links and tables. The static archive omits scripts and external assets. `metadata.json` contains the original title, source URL, categories, labeled timestamps, match evidence and content identifier. Identical captures reuse their directories. Changed content and title collisions can produce suffixed directories.
 
 A completed search prints the match and page counts and exits successfully, including for zero matches. A blocked or failed search exits with an error. Previously published records remain available.
+
+### Optional attachments
+
+Attachment downloads are off by default. Set `expand-attachments = true` above `[llm]` in the run file, or add `--expand-attachments` in flag mode. During archive review, the model identifies supporting files for each entry from its headings, captions, link labels and surrounding text. For example, it can select “Sheet B” in a census report and leave a reference to a previous census in the bibliography. A `download` attribute provides a clue. The model chooses which links to request.
+
+DBSearcher downloads selected same-origin HTTP(S) links using the catalog session and proxy. It supports PDF, TXT, CSV, TSV, DOCX, XLSX, ODT, ODS, PNG, JPEG, GIF and WebP. A script such as `test.js` remains a reference in the selected HTML. Browser controls can reveal links, but a button that transfers a file without exposing a link is outside the current download path.
+
+Each file goes under `<record>/attachments/`. Its numeric prefix identifies the link position in the selected HTML, so two files named `notes.csv` can coexist. The response can supply a filename for a URL such as `/files/17`. A failed transfer logs a warning. A later run on the same capture can fill in the missing file and reuse completed downloads.
 
 ## Catalog access
 
@@ -104,6 +114,7 @@ The capture suite uses local catalogs, a fixture model, Chromium and the SingleF
 
 ```sh
 python3 -B tests/capture_e2e.py
+python3 -B tests/attachments_e2e.py
 ```
 
 The test scripts accept `--binary PATH`. The design notes describe the search loop and archive format. [Architecture](docs/architecture.md)

@@ -8,6 +8,7 @@ output = "./books"
 # password = "catalog-password"
 # chromium = "/usr/bin/chromium"
 # single-file = true
+# expand-attachments = true
 # verbose = true
 
 [llm]

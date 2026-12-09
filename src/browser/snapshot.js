@@ -46,7 +46,10 @@ async (expectedOrigin) => {
             copy.value = node.value;
             if (node.selected) copy.setAttribute("selected", "");
         }
-        if (tag === "a" && node.hasAttribute("href")) copy.setAttribute("href", node.href);
+        if (tag === "a" && node.hasAttribute("href")) {
+            copy.setAttribute("href", node.href);
+            if (node.hasAttribute("download")) copy.setAttribute("download", node.download);
+        }
         if (node.isContentEditable && !node.parentElement?.isContentEditable) copy.setAttribute("role", "textbox");
         parent.append(copy);
         for (const child of contents) project(child, copy);

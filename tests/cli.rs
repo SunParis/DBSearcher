@@ -18,6 +18,7 @@ fn config_conflicts_with_every_explicit_run_flag() {
         &["--password", "fixture-secret"],
         &["--chromium", "chromium"],
         &["--single-file"],
+        &["--expand-attachments"],
         &["-v"],
     ];
     for flag in flags {
